@@ -1,0 +1,60 @@
+﻿# 依赖
+node_modules/
+# 构建产物（单文件约 239MB，超 GitHub 100MB 限制，绝不能入库）
+desktop/out/
+desktop/release/
+desktop/build/brand/
+desktop/build/brand-out/
+desktop/build/brand-verification/
+dist/
+stats.html
+*.zip
+# 用户运行时数据：含真实密钥、听写历史、录音、自签证书，永不入库
+.qingshuo-data/
+app-data/
+# 源码备份快照
+backups/
+# 证书与签名密钥
+*.pem
+*.key
+*.jks
+*.keystore
+.dev.vars
+.wrangler/
+# Android
+android/.toolchain/
+android/.gradle/
+android/.gradle-user-home/
+android/.android-home/
+android/local.properties
+android/app/build/
+android/build/
+android/*.jks
+android/*.keystore
+# relay
+relay/dist/
+relay/.npm-cache/
+# 杂项
+*.lnk
+Thumbs.db
+.DS_Store
+docs/dl/
+.agents/prompts/
+
+# Stable packaged-runtime junction at repository root only
+/app/
+
+# 内部开发记录（本机复现用，不进公开仓库）
+reports/
+# 敏感配置
+.env
+.env.*
+!.env.example
+secrets.*
+credentials.*
+*.pfx
+*.p12
+# 生成日志
+*.log
+# 诊断录音
+**/*.wav

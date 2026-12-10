@@ -1,0 +1,27 @@
+.qs-general-row {
+  min-height: 76px;
+}
+
+.qs-general-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.qs-general-copy > .qs-settings-label {
+  margin-bottom: 4px;
+}
+
+.qs-general-description {
+  margin: 0;
+  color: var(--qs-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.qs-general-theme-select {
+  width: 180px;
+  max-width: 100%;
+  border-radius: 16px;
+  cursor: pointer;
+}

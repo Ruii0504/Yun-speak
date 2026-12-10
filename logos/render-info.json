@@ -1,0 +1,38 @@
+{
+  "width": 1800,
+  "height": 1800,
+  "background": "#2545FF",
+  "logo": "#FFFFFF",
+  "options": [
+    {
+      "number": 1,
+      "name": "QUIET LINE",
+      "style": "MINIMAL LINE"
+    },
+    {
+      "number": 2,
+      "name": "SIGNAL Q",
+      "style": "MONOGRAM"
+    },
+    {
+      "number": 3,
+      "name": "CLEAR SPACE",
+      "style": "NEGATIVE SPACE"
+    },
+    {
+      "number": 4,
+      "name": "VOICE GRID",
+      "style": "GEOMETRIC ORDER"
+    },
+    {
+      "number": 5,
+      "name": "QINGSAY",
+      "style": "CUSTOM WORDMARK"
+    },
+    {
+      "number": 6,
+      "name": "LITTLE VOICE",
+      "style": "CHARACTER MARK"
+    }
+  ]
+}

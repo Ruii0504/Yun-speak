@@ -1,0 +1,312 @@
+.remote-mic-panel {
+  container: remote-mic-panel / inline-size;
+  min-width: 0;
+  color: var(--qs-ink, #0c1754);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.remote-mic-panel--home {
+  padding: clamp(16px, 3vw, 24px);
+  border: 1px solid var(--qs-border, #f0e9e1);
+  border-radius: 16px;
+  background: var(--qs-canvas, #f9f8f6);
+}
+
+.remote-mic-panel--settings {
+  padding-top: 16px;
+}
+
+.remote-mic-panel__header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.remote-mic-panel__icon {
+  display: grid;
+  flex: 0 0 40px;
+  height: 40px;
+  place-items: center;
+  border: 1px solid var(--qs-border, #f0e9e1);
+  border-radius: 16px;
+  background: var(--qs-surface, #fff);
+}
+
+.remote-mic-panel__toggle {
+  flex: 1;
+  min-width: 0;
+}
+
+.remote-mic-panel__toggle > div {
+  margin-top: 0;
+}
+
+.remote-mic-panel__toggle > div > div:first-child > div:first-child {
+  font-weight: 600;
+}
+
+.remote-mic-panel :where(.text-slate-400) {
+  color: var(--qs-muted, #68666b);
+  line-height: 1.6;
+}
+
+.remote-mic-panel__field {
+  min-width: 0;
+}
+
+.remote-mic-panel__input {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--qs-border, #f0e9e1);
+  border-radius: 16px;
+  background: var(--qs-surface, #fff);
+  color: var(--qs-ink, #0c1754);
+  font: inherit;
+}
+
+.remote-mic-panel__input--url {
+  width: min(300px, 100%);
+  flex-shrink: 1;
+}
+
+.remote-mic-panel__input::placeholder {
+  color: var(--qs-muted, #969696);
+}
+
+.remote-mic-panel__url:focus-visible,
+.remote-mic-panel__help summary:focus-visible,
+.remote-mic-panel__input:focus-visible,
+.remote-mic-panel__button:focus-visible {
+  outline: 2px solid var(--qs-ink, #0c1754);
+  outline-offset: 3px;
+}
+
+.remote-mic-panel__model,
+.remote-mic-panel__connection {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--qs-border, #f0e9e1);
+  border-radius: 16px;
+  background: var(--qs-surface, #fff);
+}
+
+.remote-mic-panel--settings .remote-mic-panel__model,
+.remote-mic-panel--settings .remote-mic-panel__connection {
+  background: var(--qs-soft, #f9f8f6);
+}
+
+.remote-mic-panel__model-header,
+.remote-mic-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-mic-panel__model-header {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.remote-mic-panel__model-header > span {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.remote-mic-panel__button {
+  max-width: 100%;
+  padding: 7px 14px;
+  border: 1px solid var(--qs-accent, #0c1754);
+  border-radius: 100px;
+  background: var(--qs-accent, #0c1754);
+  color: var(--qs-on-ink, #fff);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.remote-mic-panel__button:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+
+.remote-mic-panel__button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.remote-mic-panel__button--secondary {
+  border-color: var(--qs-border, #f0e9e1);
+  background: var(--qs-surface, #fff);
+  color: var(--qs-ink, #0c1754);
+}
+
+.remote-mic-panel__button--secondary:hover:not(:disabled) {
+  background: var(--qs-soft, #f9f8f6);
+  filter: none;
+}
+
+.remote-mic-panel__detail,
+.remote-mic-panel__error {
+  margin-top: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.remote-mic-panel__detail {
+  color: var(--qs-muted, #68666b);
+}
+
+.remote-mic-panel__error {
+  color: #a33333;
+}
+
+.remote-mic-panel__service-error {
+  padding: 8px 12px;
+  border-left: 2px solid currentColor;
+}
+
+.remote-mic-panel__progress {
+  height: 6px;
+  margin-top: 12px;
+  overflow: hidden;
+  border-radius: 100px;
+  background: var(--qs-border, #f0e9e1);
+}
+
+.remote-mic-panel__progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--qs-accent, #0c1754);
+  transition: width 180ms ease;
+}
+
+.remote-mic-panel__connection {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.remote-mic-panel__qr {
+  box-sizing: border-box;
+  width: 180px;
+  max-width: 100%;
+  height: auto;
+  flex-shrink: 0;
+  padding: 5px;
+  border: 1px solid var(--qs-border, #f0e9e1);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.remote-mic-panel__instructions {
+  flex: 1;
+  min-width: 0;
+  color: var(--qs-muted, #68666b);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.remote-mic-panel__scan-title {
+  margin-bottom: 4px;
+  color: var(--qs-ink, #0c1754);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.remote-mic-panel__url,
+.remote-mic-panel__pair,
+.remote-mic-panel__status {
+  margin-top: 8px;
+}
+
+.remote-mic-panel__url,
+.remote-mic-panel__pair-code {
+  color: var(--qs-ink, #0c1754);
+}
+
+.remote-mic-panel__pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.remote-mic-panel__pair-code {
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.12em;
+  overflow-wrap: anywhere;
+}
+
+.remote-mic-panel__status {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.remote-mic-panel__status-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--qs-muted, #969696);
+}
+
+.remote-mic-panel__status-dot--connected {
+  background: var(--qs-accent, #0c1754);
+}
+
+@container remote-mic-panel (max-width: 440px) {
+  .remote-mic-panel__field > div > div:first-child {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .remote-mic-panel__input {
+    width: 100%;
+    flex-shrink: 1;
+  }
+
+  .remote-mic-panel__connection {
+    flex-direction: column;
+  }
+
+  .remote-mic-panel__instructions {
+    width: 100%;
+  }
+}
+
+@container remote-mic-panel (max-width: 280px) {
+  .remote-mic-panel__icon {
+    display: none;
+  }
+}
+
+.dark .remote-mic-panel__error {
+  color: #f0a19a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-mic-panel__progress-fill {
+    transition: none;
+  }
+}
+
+.remote-mic-panel__lan { min-width: 0; }
+.remote-mic-panel__address { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; }
+.remote-mic-panel__address select { flex: 1 1 180px; width: 100%; }
+.remote-mic-panel__link { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; }
+.remote-mic-panel__link > label, .remote-mic-panel__link > p { flex-basis: 100%; margin: 0; }
+.remote-mic-panel__link .remote-mic-panel__url {
+  box-sizing: border-box; width: 100%; min-width: 0; margin: 0; padding: 10px 12px;
+  resize: vertical; border: 1px solid var(--qs-border, #f0e9e1); border-radius: 10px;
+  background: var(--qs-surface, #fff); font: 12px/1.6 ui-monospace, monospace; overflow-wrap: anywhere;
+  user-select: text;
+}
+.remote-mic-panel__link .remote-mic-panel__detail { margin: 0; }
+.remote-mic-panel__help { margin-top: 12px; color: var(--qs-muted, #68666b); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.remote-mic-panel__help summary { cursor: pointer; color: var(--qs-ink, #0c1754); }
+.remote-mic-panel__help p { margin: 8px 0 0; }

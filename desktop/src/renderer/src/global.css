@@ -1,0 +1,214 @@
+@import "tailwindcss";
+@import "./styles/theme.css";
+@import "./styles/variables.css";
+@source "./";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+/*
+ * 浅色可读性：Tailwind 默认的 slate-400 / amber-600 / sky-600 / emerald-600 / red-500 / indigo-500
+ * 作小字正文、浅底胶囊文字或白字按钮底色时对比度不足 4.5:1（WCAG AA），这里在 :root 统一压深，
+ * 各页面沿用原 class 即可。数值按 WCAG 相对亮度公式复核：slate-400 白底 5.1 / 页面底 4.8、amber-600 白字 5.0 /
+ * amber-50 底 4.8、sky-600 sky-50 底 5.6、emerald-600 emerald-50 底 5.2、red-500 白字 5.1、
+ * indigo-500 白字 5.6 / indigo-50 底 5.0。
+ */
+:root {
+  --color-slate-400: #5f6e87;
+  --color-slate-500: #5a6474;
+  --color-amber-600: #b45309;
+  --color-sky-600: #0369a1;
+  --color-emerald-600: #047857;
+  --color-red-500: #d81f28;
+  --color-indigo-500: #5552ea;
+}
+
+/*
+ * 暗色模式：整站配色都来自 Tailwind 的 CSS 变量，这里在 .dark 作用域下整体重映射
+ * 调色板（slate 明度反转、白色变深色面板、彩色浅底变深底/深字变浅字），
+ * 各页面无需逐个加 dark: 类。
+ */
+.dark {
+  color-scheme: dark;
+  --color-white: #1c1f2a;
+  --color-slate-50: #232734;
+  --color-slate-100: #2b3040;
+  --color-slate-200: #363d4f;
+  --color-slate-300: #4a5268;
+  --color-slate-400: #8d97ae;
+  --color-slate-500: #a3adc3;
+  --color-slate-600: #c2cbdc;
+  --color-slate-700: #cfd5e3;
+  --color-slate-800: #e4e8f1;
+  --color-slate-900: #f6f8fc;
+  --color-indigo-50: #2b2e4d;
+  --color-indigo-100: #343864;
+  --color-indigo-200: #424879;
+  --color-indigo-600: oklch(71% 0.16 276.9);
+  --color-indigo-700: oklch(80% 0.11 274.7);
+  --color-emerald-50: #1c2f28;
+  --color-emerald-600: oklch(72% 0.13 163.2);
+  --color-amber-50: #332b1b;
+  --color-amber-600: oklch(76% 0.15 70);
+  --color-amber-700: oklch(80% 0.13 80);
+  --color-sky-50: #1c2a34;
+  --color-sky-600: oklch(72% 0.13 241.9);
+  --color-violet-50: #2e2742;
+  --color-violet-100: #383054;
+  --color-violet-600: oklch(72% 0.18 293);
+  --color-violet-700: oklch(79% 0.13 292.5);
+  --color-red-50: #3b2327;
+  --color-red-100: #3b2327;
+  /* 深色下 red-500 / indigo-500 兼作正文与按钮底色（此时 text-white 已映射为深色），提亮到 ≥4.5:1 */
+  --color-red-500: #ff8585;
+  --color-red-600: oklch(70% 0.19 22.2);
+  --color-indigo-500: #96a3f7;
+}
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+body {
+  background-color: #f7f7f9;
+}
+
+.dark body {
+  background-color: #14161d;
+}
+
+.dark select option {
+  background-color: #232734;
+  color: #e4e8f1;
+}
+
+body {
+  font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.selectable {
+  user-select: text;
+}
+
+img {
+  -webkit-user-drag: none;
+}
+
+::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* 轻说：用户提供的 Officevibe 设计变量。兼容原有功能页面的 utility classes。 */
+:root {
+  --qs-canvas: var(--color-warm-canvas);
+  --qs-surface: var(--color-paper-white);
+  --qs-ink: var(--color-ink-navy);
+  --qs-text: var(--color-charcoal);
+  --qs-muted: #6e6d77;
+  --qs-border: var(--color-cream-border);
+  --qs-accent: var(--color-electric-cobalt);
+  --qs-soft: #f0eff7;
+  --qs-on-ink: #ffffff;
+  --qs-display-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", Georgia, serif;
+  --qs-ui-font: "Inter", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+.dark {
+  --qs-canvas: #171a25;
+  --qs-surface: #202536;
+  --qs-ink: #e5e9ff;
+  --qs-text: #ebeaf1;
+  --qs-muted: #b0b1c2;
+  --qs-border: #343a50;
+  --qs-accent: #a9b4ff;
+  --qs-soft: #2d334b;
+  --qs-on-ink: #141a35;
+}
+
+.qs-shell {
+  background: var(--qs-canvas);
+  color: var(--qs-text);
+  font-family: var(--qs-ui-font);
+  --color-slate-50: #f9f8f6;
+  --color-slate-100: #f3f0eb;
+  --color-slate-200: #f0e9e1;
+  --color-slate-300: #d3cec7;
+  --color-slate-400: #74717b;
+  --color-slate-500: #686573;
+  --color-slate-600: #555260;
+  --color-slate-700: #292d4d;
+  --color-slate-800: #22243b;
+  --color-slate-900: #0c1754;
+  --color-indigo-50: #eaebf8;
+  --color-indigo-100: #e4e6f8;
+  --color-indigo-200: #cfd3ed;
+  --color-indigo-400: #7584d6;
+  --color-indigo-500: #0c1754;
+  --color-indigo-600: #152567;
+  --color-indigo-700: #0c1754;
+}
+
+.dark .qs-shell {
+  --color-slate-50: #252a3c;
+  --color-slate-100: #2b3146;
+  --color-slate-200: #343a50;
+  --color-slate-300: #505870;
+  --color-slate-400: #b0b1c2;
+  --color-slate-500: #b8bbce;
+  --color-slate-600: #c5c9db;
+  --color-slate-700: #d0d6ee;
+  --color-slate-800: #e5e9ff;
+  --color-slate-900: #f3f4ff;
+  --color-indigo-50: #303650;
+  --color-indigo-100: #363e60;
+  --color-indigo-200: #46517e;
+  --color-indigo-500: #b4bfff;
+  --color-indigo-600: #c5cdff;
+  --color-indigo-700: #d3d9ff;
+}
+
+.qs-sidebar { background: var(--qs-surface); border-color: var(--qs-border); }
+.qs-sidebar nav button { min-height: 44px; }
+.qs-sidebar nav button[aria-current="page"] { background: var(--qs-soft); color: var(--qs-ink); }
+.qs-sidebar-signature { color: var(--qs-muted); letter-spacing: .08em; }
+.qs-main { padding-top: 16px; }
+.qs-window-controls { color: var(--qs-muted); }
+.qs-shell h1, .qs-shell h2 { color: var(--qs-ink); }
+.qs-shell :where(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--qs-accent);
+  outline-offset: 3px;
+}
+.qs-shell button { cursor: pointer; }
+.qs-shell button:disabled { cursor: not-allowed; }
+.qs-shell :where(input, select, textarea) { max-width: 100%; }
+.qs-shell :where(input, textarea) { user-select: text; }
+.qs-setting-row { min-width: 0; }
+.qs-toggle-thumb { background: #ffffff; }
+
+@media (max-width: 1100px) {
+  .qs-main { padding-left: 24px; padding-right: 24px; }
+  .qs-setting-row { flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .qs-shell *, .qs-shell *::before, .qs-shell *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

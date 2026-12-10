@@ -1,0 +1,39 @@
+{
+  "source": "src/renderer/src/assets/logo.svg",
+  "sourceSha256": "be19faacc889186ae0bf4c16913a73afc4681b638bda699ba502f2a7b132c63a",
+  "renderer": "sharp 0.35.5",
+  "icoSizes": [
+    16,
+    20,
+    24,
+    32,
+    40,
+    48,
+    64,
+    96,
+    128,
+    256
+  ],
+  "files": {
+    "icon.png": {
+      "bytes": 28703,
+      "sha256": "eaf1ea0e46f09972a9d128b2a7e018f999964c8e156d9ab0be7ce437f4217447"
+    },
+    "icon.ico": {
+      "bytes": 12061,
+      "sha256": "3ef4ec66db87dc301e6f72bf3bbb2ed38b7677cf175bc1b038eedc715142c7d6"
+    },
+    "icon.icns": {
+      "bytes": 49024,
+      "sha256": "acaa204e753ab7d36a0680d943f34232950e9e5f0ce13f416ddfaebb1439e59a"
+    },
+    "tray-icon.png": {
+      "bytes": 350,
+      "sha256": "390700a9f5b04a51927187678aa4cf499020ce83ee7ff9b7e64e7b602d3c2ebd"
+    },
+    "tray-icon@2x.png": {
+      "bytes": 540,
+      "sha256": "a5f270f0a6cdae57b96034970905e003914b29aa1b37d879aa7503262636faf4"
+    }
+  }
+}

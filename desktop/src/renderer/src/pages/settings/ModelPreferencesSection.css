@@ -1,0 +1,160 @@
+.qs-model-row {
+  min-height: 76px;
+}
+
+.qs-model-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.qs-model-copy > .qs-settings-label {
+  margin-bottom: 4px;
+}
+
+.qs-model-field > .qs-settings-label {
+  margin-bottom: 0;
+}
+
+.qs-model-description {
+  margin: 0;
+  color: var(--qs-muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.qs-model-form {
+  min-width: 0;
+}
+
+.qs-model-fields {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  gap: 24px;
+}
+
+.qs-model-field {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.qs-model-key-input {
+  position: relative;
+  min-width: 0;
+}
+
+.qs-model-field > .qs-settings-input,
+.qs-model-key-input > .qs-settings-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border-radius: 16px;
+}
+
+.qs-model-field > .qs-settings-input[aria-invalid="true"] {
+  border-color: var(--qs-ink);
+}
+
+.qs-model-key-input > .qs-settings-input {
+  padding-right: 52px;
+}
+
+.qs-model-password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  width: 40px;
+  height: 40px;
+  transform: translateY(-50%);
+  color: var(--qs-muted);
+}
+
+.qs-model-test-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.qs-model-test {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.qs-model-form .qs-settings-button:disabled,
+.qs-model-fields:disabled .qs-model-password-toggle {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.qs-model-field-error {
+  margin: 0;
+  color: var(--qs-ink);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.qs-model-feedback {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 12px;
+  border: 1px solid var(--qs-border);
+  border-radius: 12px;
+  background: var(--qs-canvas);
+  color: var(--qs-ink);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.qs-model-feedback > svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.qs-model-feedback strong {
+  display: block;
+  font-weight: 600;
+}
+
+.qs-model-feedback p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.qs-model-feedback[data-status="error"] {
+  border-color: var(--qs-ink);
+}
+
+.qs-model-spinner {
+  animation: qs-model-spin 1s linear infinite;
+}
+
+.qs-model-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes qs-model-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qs-model-spinner {
+    animation: none;
+  }
+}

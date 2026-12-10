@@ -1,0 +1,106 @@
+appId: com.qingshuo.desktop
+productName: 轻说
+executableName: Qingshuo
+extraMetadata:
+  main: scripts/launch-qingshuo.cjs
+# uiohook-napi / koffi 均自带 N-API 预编译产物，无需 node-gyp 重编
+npmRebuild: false
+extraResources:
+  - from: build/icon.ico
+    to: qingshuo.ico
+  - from: ../LICENSE
+    to: LICENSE.THIRD-PARTY.txt
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**
+  - build/icon.png
+  - build/icon.ico
+  - build/tray-icon.png
+  - build/tray-icon@2x.png
+  - scripts/launch-qingshuo.cjs
+  - scripts/app-icon.cjs
+  - scripts/verify-running-brand.cjs
+  - "!node_modules/**/{test,tests,docs,example,examples}/**"
+  # koffi 自带全平台预编译产物 + 源码/文档，先排除再回加 win/mac 目标平台
+  # （必须在顶层回加：平台块里的 files 不会与顶层合并，0.2.0 因此漏掉 koffi 导致启动崩溃）
+  - "!node_modules/koffi/{doc,src,vendor}/**"
+  - "!node_modules/koffi/build/koffi/*/**"
+  - node_modules/koffi/build/koffi/win32_x64/koffi.node
+  # mac 打包时用 pack:mac 脚本叠加 electron-builder-mac.yml 回加 darwin 产物，
+  # 避免 Windows 安装包多背 ~8MB 而超 GitHub 100MB 单文件限制
+  # sherpa-onnx darwin 预编译包每个架构 ~59MB：顶层全排，mac 配置里按 ${arch} 只回加当前架构那一个
+  - "!node_modules/sherpa-onnx-darwin-*/**"
+compression: maximum
+# 只保留 UI 支持的 5 种语言的 Chromium 语言包，其余 ~50 个 .pak 不入包
+electronLanguages:
+  - en-US
+  - zh-CN
+  - zh-TW
+  - ja
+  - ko
+asarUnpack:
+  - "**/*.node"
+  - node_modules/koffi/**
+  # sherpa-onnx（SenseVoice 离线引擎）的 .node 会去同级目录 require/动态链接依赖 DLL/dylib
+  - node_modules/sherpa-onnx-node/**
+  - node_modules/sherpa-onnx-win-x64/**
+  - node_modules/sherpa-onnx-darwin-*/**
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  # 内置离线识别备选引擎：whisper.cpp server 及其 CPU 后端 DLL（模型由应用内下载，不入包）。
+  # 只有 Windows 二进制，放在 win 块里免得 ~7MB DLL 被带进 mac 包
+  extraResources:
+    - from: resources/whisper
+      to: whisper
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  icon: build/icon.icns
+  category: public.app-category.productivity
+  # 没有 Apple Developer 证书：ad-hoc 签名（identity "-"）。不能公证，但能让 entitlements 生效，
+  # 且 TCC（辅助功能/麦克风）按签名识别应用，完全不签名的包每次替换都会丢授权
+  identity: "-"
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # 与 sherpa-onnx 1.13.4 自带 libonnxruntime 的 minos 一致（otool -l 实测），再低的系统加载会失败
+  minimumSystemVersion: "15.5"
+  extendInfo:
+    NSMicrophoneUsageDescription: 轻说 uses the microphone for voice typing.
+    NSAppleEventsUsageDescription: 轻说 controls the frontmost app to paste dictated text at the cursor.
+  artifactName: Qingshuo-${version}-mac-${arch}.${ext}
+dmg:
+  artifactName: Qingshuo-${version}-mac-${arch}.dmg
+portable:
+  artifactName: Qingshuo-${version}-portable.exe
+  unpackDirName: Qingshuo
+  requestExecutionLevel: user
+nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 轻说
+  artifactName: Qingshuo-Setup-${version}.exe
+  # 卸载时清掉 auto-launch 写的开机自启注册表项（见 build/uninstaller.nsh）
+  include: build/uninstaller.nsh
+electronDownload:
+  cache: .electron-cache

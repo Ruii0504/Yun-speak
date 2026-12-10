@@ -1,0 +1,14 @@
+name = "qingshuo-relay"
+main = "src/index.ts"
+compatibility_date = "2026-07-01"
+workers_dev = true
+# Bind a domain that you own only after a deployment target has been selected.
+# routes = [{ pattern = "relay.your-domain.example/*", zone_name = "your-domain.example" }]
+
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

@@ -1,0 +1,21 @@
+{
+  "name": "qingshuo-relay",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "build:node": "node scripts/build-node.cjs",
+    "start": "node dist/server.cjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260908.1",
+    "typescript": "^5.9.3",
+    "wrangler": "4.130.0",
+    "esbuild": "0.28.1"
+  },
+  "dependencies": {
+    "ws": "8.21.0"
+  }
+}

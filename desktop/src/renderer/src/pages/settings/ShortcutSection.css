@@ -1,0 +1,162 @@
+.qs-shortcut-section {
+  color: var(--qs-text);
+}
+
+.qs-shortcut-rows {
+  margin-top: 4px;
+}
+
+.qs-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 90px;
+  padding: 20px 0;
+}
+
+.qs-shortcut-row + .qs-shortcut-row {
+  border-top: 1px solid var(--qs-border);
+}
+
+.qs-shortcut-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.qs-shortcut-description {
+  margin: 4px 0 0;
+  color: var(--qs-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.qs-shortcut-label {
+  color: var(--qs-ink);
+  font-size: 15px;
+  font-weight: 550;
+  line-height: 1.5;
+}
+
+.qs-shortcut-controls {
+  flex: 0 1 324px;
+  width: min(100%, 324px);
+  min-width: 0;
+}
+
+.qs-shortcut-editor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qs-shortcut-keybox {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 7px 10px;
+  border: 1px solid var(--qs-border);
+  border-radius: 12px;
+  background: var(--qs-surface);
+  color: var(--qs-ink);
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease;
+  touch-action: manipulation;
+}
+
+.qs-shortcut-keybox:hover {
+  border-color: var(--qs-accent);
+  background: var(--qs-soft);
+}
+
+.qs-shortcut-keybox:focus-visible,
+.qs-shortcut-keybox-capturing {
+  border-color: var(--qs-accent);
+  outline: 2px solid var(--qs-accent);
+  outline-offset: 3px;
+}
+
+.qs-shortcut-keybox-error {
+  border-color: var(--qs-accent);
+}
+
+.qs-shortcut-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--qs-border);
+  border-radius: 7px;
+  background: var(--qs-canvas);
+  color: var(--qs-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.qs-shortcut-placeholder {
+  color: var(--qs-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.qs-shortcut-cancel {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--qs-muted);
+  font-size: 13px;
+}
+
+.qs-shortcut-cancel:hover {
+  background: var(--qs-soft);
+  color: var(--qs-ink);
+}
+
+.qs-shortcut-error {
+  margin: 10px 0 0;
+  color: var(--qs-ink);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.qs-shortcut-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 760px) {
+  .qs-shortcut-row {
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .qs-shortcut-copy {
+    flex: 1 0 100%;
+  }
+
+  .qs-shortcut-controls {
+    flex-basis: 100%;
+    width: 100%;
+  }
+}

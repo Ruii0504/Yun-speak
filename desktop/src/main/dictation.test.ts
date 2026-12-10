@@ -1,0 +1,921 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PhoneCaptureSettings, Settings } from "../shared/types";
+import { DEFAULT_PHONE_CAPTURE } from "../shared/phone-capture-settings";
+import type { DiagnosisCaptureInput, DiagnosisRecord } from "../shared/recognition-diagnostics";
+import { PhoneCaptureReceiver, PHONE_PCM_MAGIC } from "./phone-capture";
+
+const f = vi.hoisted(() => ({ settings: {} as Settings, sessions: [] as any[], history: [] as any[], nextText: "轻声输入内容", replies: [] as string[], delayMs: 0, fail: false, error: null as unknown }));
+vi.mock("electron", () => ({ app: {getPath: () => "unused"}, BrowserWindow: {}, clipboard:{writeText:vi.fn()}, globalShortcut:{register:vi.fn(),unregister:vi.fn()} }));
+vi.mock("electron-log/main.js", () => ({default:{info:vi.fn(),warn:vi.fn(),error:vi.fn()}}));
+vi.mock("./escblock", () => ({blockEscape:() => true,unblockEscape:vi.fn()}));
+vi.mock("./activeapp", () => ({foregroundPid:()=>0,foregroundWindowKey:()=>"target",hasPasteTarget:()=>true,isTerminalForeground:()=>false}));
+vi.mock("./asr", () => {
+  function open(...args: any[]) { const onPartial=typeof args[1]==="function"?args[1]:args[0]?.onPartial; const frames: Int16Array[]=[]; const s={frames,emitPartial:vi.fn((text:string)=>onPartial?.(text)),pushPcm:vi.fn((frame:Int16Array)=>frames.push(frame)),cancel:vi.fn(),finish:vi.fn(async()=>{if(f.delayMs) await new Promise(resolve=>setTimeout(resolve,f.delayMs)); if(f.error)throw f.error; if(f.fail)throw new Error("temporary outage");return f.replies.length ? f.replies.shift()! : f.nextText;})}; f.sessions.push(s); return s; }
+  return {pcmToWav:vi.fn(),preconnectAsr:vi.fn(),startOpenAiAsrSession:open,startLocalAsrSession:open,startChatgptAsrSession:open};
+});
+vi.mock("./seed-asr", async () => {
+  const { startOpenAiAsrSession } = await import("./asr");
+  return { startSeedAsr: vi.fn(startOpenAiAsrSession) };
+});
+vi.mock("./chunked-asr", () => ({startChunkedOpenAiSession:vi.fn(()=>{const s={frames:[] as Int16Array[],pushPcm:vi.fn((frame:Int16Array)=>s.frames.push(frame)),cancel:vi.fn(),finish:vi.fn(async()=>f.nextText)};f.sessions.push(s);return s;})}));
+vi.mock("./chatgpt", () => ({warmChatgpt:vi.fn()}));
+vi.mock("./doubao", () => ({ensureBridge:vi.fn(),hasAppKey:()=>false,startDoubaoSession:vi.fn()}));
+vi.mock("./hotwords", () => ({correctHotwords:(s:string)=>s}));
+vi.mock("./localasr", () => ({isSherpaModel:()=>false,isSherpaModelLoading:()=>false,localModelStatus:()=>({downloaded:true}),onSherpaModelLoaded:vi.fn(),prewarmSherpa:vi.fn()}));
+vi.mock("./i18n", () => ({t:(s:string)=>s}));
+vi.mock("./mute", () => ({muteForRecording:vi.fn(),unmuteAfterRecording:vi.fn()}));
+vi.mock("./paste", () => ({copySelection:vi.fn(async()=>"选择的文字"),pasteText:vi.fn(async()=>true)}));
+vi.mock("./polish", () => ({deformatForTerminal:(s:string)=>s,polishText:vi.fn(async(_s:Settings,text:string)=>text),preconnectPolish:vi.fn(),rewriteSelection:vi.fn(async()=>"改写后文字"),usesLlmPolish:()=>false}));
+vi.mock("./store", () => ({getSettings:()=>({...f.settings}),setSettings:vi.fn(),addHistory:vi.fn((h:any)=>f.history.push(h)),addHistoryWithStats:vi.fn((h:any)=>f.history.push(h)),addStats:vi.fn(),getHistory:()=>f.history,updateHistoryItem:vi.fn((id:string,patch:any)=>{const h=f.history.find((h:any)=>h.id===id);if(h)Object.assign(h,patch);return h;})}));
+vi.mock("./watchedit", () => ({watchPastedText:vi.fn()}));
+import { Dictation } from "./dictation";
+import { startChunkedOpenAiSession } from "./chunked-asr";
+import { polishText, preconnectPolish } from "./polish";
+import { preconnectAsr } from "./asr";
+import { pasteText } from "./paste";
+import { clipboard } from "electron";
+import log from "electron-log/main.js";
+import { enhanceQuietAudio, renderQuietAudio, QuietRecognitionError } from "./quiet-audio";
+
+const tone = (peak=80,n=16000) => Int16Array.from({length:n},(_,i)=>Math.round(peak*Math.sin(2*Math.PI*1000*i/16000)));
+
+/** Exercise the same start/PCM/drain/stop ownership handoff used by index.ts, without opening a device. */
+function phoneProtocolFixture() {
+  const messages: Record<string, unknown>[] = [];
+  let active = false;
+  let opening: Promise<void> | undefined;
+  let stopping: Promise<void> | undefined;
+  const receiver = new PhoneCaptureReceiver({
+    diagnosisConsent: () => d.diagnosisConsent(),
+    evidence: value => d.remoteCaptureEvidence(value),
+    isBusy: () => d.isBusy() || active,
+    settings: () => ({ quietMode: f.settings.quietMode, ...DEFAULT_PHONE_CAPTURE, ...(f.settings.phoneCapture ?? {}) }),
+    start: capture => {
+      active = true;
+      const starting = d.start(true, capture.profile);
+      d.remoteCaptureStarted(capture, capture.profile.comparisonPreset === "optimized");
+      opening = starting;
+      return starting;
+    },
+    pcm: (frame, sequence) => { if (active) d.remoteCapturePcm(frame, sequence); },
+    drained: (samples, firstFrameMs, timing) => d.remoteCaptureDrained(samples, firstFrameMs, timing),
+    stop: () => {
+      stopping = (async () => {
+        try { await d.stop(); if (!d.isBusy()) active = false; }
+        catch (error) { if (active) { active = false; d.cancel(); } throw error; }
+      })();
+      return stopping;
+    },
+    cancel: () => { if (active) { active = false; d.cancel(); } },
+    send: message => messages.push(message),
+  });
+  return {
+    receiver,
+    messages,
+    control: (message: unknown) => receiver.message(Buffer.from(JSON.stringify(message)), false),
+    pcm: (id: number, sequence: number, frame: Int16Array) => {
+      const packet = Buffer.alloc(16 + frame.length * 2);
+      packet.writeUInt32LE(PHONE_PCM_MAGIC, 0); packet.writeUInt32LE(id, 4);
+      packet.writeUInt32LE(sequence, 8); packet.writeUInt32LE(frame.length, 12);
+      frame.forEach((sample, index) => packet.writeInt16LE(sample, 16 + index * 2));
+      receiver.message(packet, true);
+    },
+    waitStarted: async () => { if (!opening) throw new Error("Phone start was not dispatched"); await opening; },
+    waitStopped: async () => { if (!stopping) throw new Error("Phone stop was not dispatched"); await stopping; },
+  };
+}
+
+function phoneStartMessage(id: number) {
+  const profile = { ...DEFAULT_PHONE_CAPTURE, ...(f.settings.phoneCapture ?? {}) };
+  return {
+    type: "start", protocol: 2, id, sampleRate: 16000, contextSampleRate: 48000,
+    quietMode: f.settings.quietMode, ...profile,
+    requested: { echoCancellation: profile.echoCancellation, noiseSuppression: profile.noiseSuppression, autoGainControl: profile.autoGainControl },
+    streamReadyMs: 353,
+    trackSettings: { sampleRate: 48000, channelCount: 1, echoCancellation: profile.echoCancellation,
+      noiseSuppression: profile.noiseSuppression, autoGainControl: profile.autoGainControl },
+  };
+}
+
+async function startPhoneCapture(phone: ReturnType<typeof phoneProtocolFixture>, id: number): Promise<void> {
+  phone.control(phoneStartMessage(id));
+  await phone.waitStarted();
+}
+
+async function sendPhoneRecording(phone: ReturnType<typeof phoneProtocolFixture>, audio: Int16Array, id: number,
+  afterFirstFrame?: () => Promise<void>): Promise<Int16Array[]> {
+  const frames: Int16Array[] = [];
+  for (let offset = 0; offset < audio.length; offset += 320) {
+    const frame = audio.subarray(offset, Math.min(offset + 320, audio.length));
+    if (offset + frame.length === audio.length) {
+      await vi.advanceTimersByTimeAsync(1000);
+      phone.control({ type: "stop-request", id });
+      expect(phone.receiver.active).toBe(true);
+    }
+    phone.pcm(id, frames.length + 1, frame);
+    frames.push(frame.slice());
+    if (frames.length === 5 && afterFirstFrame) await afterFirstFrame();
+  }
+  phone.control({ type: "stop", id, frames: frames.length, samples: audio.length,
+    firstFrameMs: 514, phoneDrainMs: 20, phoneDeliveryMs: 30 });
+  await phone.waitStopped();
+  expect(phone.receiver.active).toBe(false);
+  return frames;
+}
+let d: Dictation;
+let send: ReturnType<typeof vi.fn>;
+let drain = vi.fn(async () => {});
+let saveDiagnosis = vi.fn(async (_value: unknown) => ({ id: "diagnosis-test", source: "desktop", durationMs: 1000 }) as DiagnosisRecord);
+let discardDiagnosis = vi.fn(async (_id: string) => {});
+beforeEach(() => {
+  vi.useFakeTimers();vi.setSystemTime(10000);vi.clearAllMocks();f.sessions=[];f.history=[];f.fail=false;f.error=null;f.nextText="轻声输入内容";f.replies=[];f.delayMs=0;
+  f.settings={asrProvider:"openai",asrBaseUrl:"https://example.test",asrModel:"stepaudio-3-asr-max",quietMode:true,minRecordMs:300,autoPaste:false,autoLearn:false,keepFailedAudio:false,hotkeyHold:"RightCtrl",polishBaseUrl:"https://example.test"} as Settings;
+  send=vi.fn();drain=vi.fn(async()=>{});
+  saveDiagnosis=vi.fn(async (_value: unknown)=>({id:"diagnosis-test",source:"desktop",durationMs:1000}) as DiagnosisRecord);
+  discardDiagnosis=vi.fn(async (_id: string)=>{});
+  d=new Dictation({recorder:()=>({webContents:{send,isLoading:()=>false},isDestroyed:()=>false}) as any,drainRecorder:drain,saveDiagnosis,discardDiagnosis,broadcast:vi.fn(),pushSettings:vi.fn(),showToast:vi.fn(),openModelSettings:vi.fn()});
+});
+afterEach(()=>vi.useRealTimers());
+
+describe("hold dictation after mode cleanup", () => {
+  it("captures quiet speech, sends one complete recording on release and stays idle", async()=>{
+    await d.start();d.pushPcm(tone());vi.advanceTimersByTime(1000);
+    expect(f.sessions).toHaveLength(0);
+    expect(send).toHaveBeenCalledWith("recorder:start",expect.objectContaining({quietMode:true,captureToken:expect.any(Number)}));
+    await d.stop("hold");expect(drain).toHaveBeenCalledOnce();expect(f.sessions).toHaveLength(1);
+    expect(vi.mocked(startChunkedOpenAiSession)).not.toHaveBeenCalled();
+    expect(f.history[0]?.raw).toBe("轻声输入内容");
+    expect(f.sessions[0].frames).toEqual(renderQuietAudio([tone()], "highpass-fixed", false, 16).frames);
+    vi.advanceTimersByTime(60000);expect(f.sessions).toHaveLength(1);expect(d.isBusy()).toBe(false);
+  });
+  it("keeps the recording's quiet setting when the home switch changes mid-sentence", async()=>{
+    await d.start();f.settings.quietMode=false;d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop("hold");
+    expect(vi.mocked(startChunkedOpenAiSession)).not.toHaveBeenCalled();expect(f.history).toHaveLength(1);
+  });
+  it("includes the final drained audio before classification and enhancement", async()=>{
+    drain.mockImplementation(async()=>{d.pushPcm(tone(80,8000));});
+    await d.start();d.pushPcm(tone(80,8000));vi.advanceTimersByTime(1000);await d.stop();
+    expect(f.sessions[0].frames.reduce((n:number,a:Int16Array)=>n+a.length,0)).toBe(16000);
+  });
+  it("keeps ordinary recording on the existing normal path", async()=>{
+    f.settings.quietMode=false;await d.start();d.pushPcm(tone(2000));vi.advanceTimersByTime(1000);await d.stop();
+    expect(startChunkedOpenAiSession).toHaveBeenCalledOnce();expect(f.history).toHaveLength(1);
+  });
+  it("does not upload near-digital silence or trigger a provider after cancellation", async()=>{
+    await d.start();d.pushPcm(new Int16Array(16000));vi.advanceTimersByTime(1000);await d.stop();expect(f.sessions).toHaveLength(0);
+    await d.start();d.pushPcm(tone());expect(d.cancelByKey()).toBe(true);await d.stop();expect(f.sessions).toHaveLength(0);expect(f.history).toHaveLength(0);
+  });
+  it("keeps the original weak PCM for retry and does not amplify twice", async()=>{
+    const original=tone();f.fail=true;await d.start();d.pushPcm(original);vi.advanceTimersByTime(1000);await d.stop();
+    const first=f.sessions[0].frames[0].slice();expect(d.status().state).toBe("error");f.fail=false;f.settings.quietMode=false;
+    await d.start();expect(f.sessions).toHaveLength(2);expect(f.sessions[1].frames[0]).toEqual(first);expect(Math.max(...original)).toBe(80);
+  });
+  it("treats former voice command phrases as dictation", async()=>{
+    f.nextText="删除上一句";await d.start();d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop();
+    expect(f.history[0]?.text).toBe("删除上一句");
+  });
+});
+
+describe("quiet recovery and temporary successful audio",()=>{
+  it("saves empty results as retryable failures after exactly two calls",async()=>{
+    f.nextText="。";await d.start();d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop();
+    expect(f.sessions).toHaveLength(2);expect(f.history).toHaveLength(1);expect(f.history[0]).toMatchObject({status:"failed",failureKind:"empty",quietMode:true,audioComplete:true});
+  });
+  it("recovers empty results before polishing and writes one history entry",async()=>{
+    f.replies=["","恢复结果"];await d.start();d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop();
+    expect(f.sessions).toHaveLength(2);expect(f.history).toHaveLength(1);expect(f.history[0].raw).toBe("恢复结果");
+  });
+  it("keeps a successful original and exposes one-call manual candidates without auto-paste",async()=>{
+    await d.start();d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop();
+    const item=f.history[0];expect(d.status().retryableRecording?.id).toBe(item.id);
+    f.nextText="新的候选";f.settings.quietMode=false;expect((await d.retryHistory(item.id)).ok).toBe(true);
+    expect(item.raw).toBe("轻声输入内容");expect(item.candidates[0].raw).toBe("新的候选");expect(f.sessions).toHaveLength(2);
+    expect(f.history).toHaveLength(1);expect(drain).toHaveBeenCalledOnce();
+  });
+  it("expires successful raw audio after 60 seconds",async()=>{
+    await d.start();d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop();const id=f.history[0].id;
+    await vi.advanceTimersByTimeAsync(60000);expect(d.status().retryableRecording).toBeUndefined();expect((await d.retryHistory(id)).ok).toBe(false);
+  });
+  it("clears successful audio on a new recording and on history removal",async()=>{
+    await d.start();d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop();const id=f.history[0].id;
+    d.forgetRecordings([id]);expect(d.status().retryableRecording).toBeUndefined();
+    await d.start();expect(d.status().retryableRecording).toBeUndefined();d.cancel();
+  });
+  it("rejects sample-count mismatches and preserves the incomplete failure status",async()=>{
+    await d.start();const token=(send.mock.calls.find(c=>c[0]==="recorder:start")![1] as any).captureToken;
+    d.captureMetadata({kind:"start",captureToken:token,contextSampleRate:16000,requested:{echoCancellation:true,noiseSuppression:false,autoGainControl:false}});
+    d.capturePcm(tone(),token,1);d.captureDrained(token,16001);vi.advanceTimersByTime(1000);await d.stop();
+    expect(f.sessions).toHaveLength(0);expect(f.history[0]).toMatchObject({failureKind:"integrity",audioComplete:false});
+  });
+});
+
+
+describe("PhoneCaptureReceiver → Dictation integration", () => {
+  it("saves the exact 16 kHz phone input and 48 kHz optimized metadata in the local diagnosis mock", async () => {
+    d.armDiagnosis(true);
+    const phone = phoneProtocolFixture();
+    const id = 481;
+    await startPhoneCapture(phone, id);
+
+    const audio = tone(90, 161835);
+    const frames = await sendPhoneRecording(phone, audio, id);
+    expect(frames).toHaveLength(506);
+    expect(frames.at(-1)).toHaveLength(235);
+    expect(saveDiagnosis).toHaveBeenCalledOnce();
+    const saved = saveDiagnosis.mock.calls[0]![0] as DiagnosisCaptureInput;
+    expect(saved.source).toBe("phone");
+    expect(saved.frames).toEqual(frames);
+    expect(saved.frames.flatMap(frame => Array.from(frame))).toEqual(Array.from(audio));
+    expect(saved.settings).toMatchObject({ quietMode: true, comparisonPreset: "optimized", processing: "highpass-fixed", fixedGainDb: 0 });
+    expect(saved.capture).toMatchObject({ contextSampleRate: 48000, sampleRate: 16000, channels: 1,
+      bitsPerSample: 16, frameCount: 506, sampleCount: 161835, drained: true,
+      actual: { sampleRate: 48000, channelCount: 1 } });
+    expect(saved.capture?.issue).toBeUndefined();
+    expect(saved.phone?.telemetry).toMatchObject({ frames: 506,
+      trackSettings: { sampleRate: 48000, channelCount: 1 } });
+    expect(saved.phone).not.toHaveProperty("rawFrames");
+    expect(f.sessions).toHaveLength(0);
+    expect(drain).not.toHaveBeenCalled();
+    expect(pasteText).not.toHaveBeenCalled();
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+    expect(phone.messages).not.toContainEqual(expect.objectContaining({ type: "capture-error" }));
+  });
+
+  it.each([false, true])("pastes the final phone transcript, not its streaming partial (quietMode=%s)", async quietMode => {
+    Object.assign(f.settings, { asrProvider: "seed-asr", seedAsrAuthMode: "api-key", seedAsrApiKey: "fixture-key",
+      seedAsrResourceId: "volc.seedasr.sauc.duration", quietMode, autoPaste: true });
+    f.nextText = "最终识别文字";
+    const phone = phoneProtocolFixture();
+    const id = quietMode ? 483 : 482;
+    await startPhoneCapture(phone, id);
+
+    const interim = "手机中间候选";
+    const audio = tone(2000, 16037);
+    const frames = await sendPhoneRecording(phone, audio, id, async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.sessions).toHaveLength(1);
+      f.sessions[0]!.emitPartial(interim);
+      expect(d.status().partial).toBe(interim);
+    });
+
+    expect(frames.at(-1)).toHaveLength(37);
+    expect(f.sessions).toHaveLength(1);
+    expect(f.sessions[0]!.finish).toHaveBeenCalledOnce();
+    expect(pasteText).toHaveBeenCalledOnce();
+    expect(pasteText).toHaveBeenCalledWith("最终识别文字", expect.any(Function));
+    expect(pasteText).not.toHaveBeenCalledWith(interim, expect.anything());
+    expect(f.history).toHaveLength(1);
+    expect(f.history[0]).toMatchObject({ source: "phone", raw: "最终识别文字", text: "最终识别文字",
+      quietMode, audioSamples: audio.length, audioComplete: true });
+    expect(d.status().partial).toBe("最终识别文字");
+    expect(drain).not.toHaveBeenCalled();
+    expect(send.mock.calls.some(call => call[0] === "recorder:start")).toBe(false);
+    expect(phone.messages).not.toContainEqual(expect.objectContaining({ type: "capture-error" }));
+  });
+});
+
+describe("recognition failure observability", () => {
+  const reason = "Seed-ASR 服务错误 45000151：需要 16kHz 单声道 PCM16";
+  function useSeed() {
+    Object.assign(f.settings, { asrProvider: "seed-asr", seedAsrAuthMode: "api-key",
+      seedAsrApiKey: "fixture-seed-key", seedAsrResourceId: "volc.seedasr.sauc.duration" });
+  }
+  async function record() {
+    await d.start(true);
+    d.remoteCaptureStarted({requested:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},actual:{},contextSampleRate:16000,streamReadyMs:1});
+    d.remoteCapturePcm(tone(),1);d.remoteCaptureDrained(16000);
+    vi.advanceTimersByTime(1000);await d.stop();
+  }
+  function failureLog() {
+    const call=vi.mocked(log.warn).mock.calls.find(call=>call[0]==="dictation recognition failed");
+    expect(call).toBeDefined();
+    return call![1] as { detail: string; kind: string; provider: string; source: string };
+  }
+  it("preserves the actionable Seed protocol reason in logs, UI and complete failed history", async () => {
+    useSeed();f.error=new QuietRecognitionError("protocol",reason);
+    await record();
+    expect(f.sessions).toHaveLength(1);
+    expect(failureLog()).toMatchObject({detail:reason,kind:"protocol",provider:"seed-asr",source:"phone"});
+    expect(f.history[0]).toMatchObject({status:"failed",error:reason,failureKind:"protocol",audioComplete:true,audioSamples:16000,raw:"",text:""});
+    expect(d.status().message).toBe(reason+" · error.retryHint");
+  });
+  it("redacts all configured credentials, including session snapshots, before clipping and normalizing", async () => {
+    useSeed();
+    const secrets=["fixture-asr/key", "fixture-seed/key", "fixture-app-id", "fixture-access/token", "fixture-polish/key", "fixture-doubao/key"];
+    const fields=["asrApiKey","seedAsrApiKey","seedAsrAppId","seedAsrAccessToken","polishApiKey","doubaoAppKey"] as const;
+    fields.forEach((field,i)=>{f.settings[field]=secrets[i]!;});
+    await d.start();
+    f.settings.polishApiKey="fixture-updated-polish";
+    f.error=new Error(reason+"\r\n"+secrets.flatMap(secret=>[secret,encodeURIComponent(secret)]).join(" ")+" "+f.settings.polishApiKey+"\u2028"+"说明 ".repeat(300));
+    d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop();
+    const detail=failureLog().detail;
+    expect(detail).toContain(reason);expect(detail.length).toBeLessThanOrEqual(600);
+    expect(detail).not.toMatch(/[\r\n\u2028]/);
+    const output=JSON.stringify([vi.mocked(log.warn).mock.calls,f.history,d.status()]);
+    for(const secret of [...secrets,f.settings.polishApiKey]) {
+      expect(output).not.toContain(secret);expect(output).not.toContain(encodeURIComponent(secret));
+    }
+  });
+  it.each([
+    '{"request":{"audio":"PRIVATE_AUDIO","text":"PRIVATE_TRANSCRIPT"}}',
+    'request payload: PRIVATE_AUDIO PRIVATE_TRANSCRIPT',
+    'transcript="PRIVATE_TRANSCRIPT" audio=PRIVATE_AUDIO',
+    '请求体：PRIVATE_AUDIO PRIVATE_TRANSCRIPT',
+  ])("omits server-echoed user content: %s", async suffix => {
+    useSeed();f.error=new Error(reason+" "+suffix.replace("：",":"));await record();
+    const output=JSON.stringify([vi.mocked(log.warn).mock.calls,f.history,d.status()]);
+    expect(failureLog().detail).toContain(reason);
+    expect(output).not.toContain("PRIVATE_AUDIO");expect(output).not.toContain("PRIVATE_TRANSCRIPT");
+  });
+  it("handles isolated UTF-16 surrogates in credentials without breaking error recovery", async () => {
+    useSeed();f.settings.polishApiKey="fixture-\ud800-key";
+    f.error=new Error(reason+" "+f.settings.polishApiKey+" "+JSON.stringify(f.settings.polishApiKey));
+    await record();
+    expect(d.status().state).toBe("error");
+    expect(failureLog().detail).toContain(reason);
+    expect(failureLog().detail).not.toContain(f.settings.polishApiKey);
+    expect(failureLog().detail).not.toContain("\\ud800");
+    expect(f.history).toHaveLength(1);
+  });
+  it.each(["empty","integrity","network","timeout"] as const)("retains quiet.%s UX while logging the underlying reason", async kind => {
+    useSeed();f.error=new QuietRecognitionError(kind,reason);await record();
+    expect(failureLog()).toMatchObject({kind,detail:reason});
+    expect(f.history[0]).toMatchObject({error:"quiet."+kind,failureKind:kind,audioComplete:kind!=="integrity"});
+    expect(d.status().message).toBe("quiet."+kind+(kind==="integrity"?"":" · error.retryHint"));
+  });
+  it("treats an empty Seed result as quiet.empty after one call", async () => {
+    useSeed();f.nextText="";await record();
+    expect(f.sessions).toHaveLength(1);
+    expect(f.history[0]).toMatchObject({error:"quiet.empty",failureKind:"empty",audioComplete:true,audioSamples:16000});
+    expect(d.status().message).toBe("quiet.empty · error.retryHint");
+  });
+});
+
+describe("quiet release and cancellation boundaries", () => {
+  it("snapshots processing at the start even if settings change before release", async () => {
+    f.settings.quietProcessing = "raw";
+    await d.start(); const original = tone(); d.pushPcm(original);
+    f.settings.quietProcessing = "highpass-gain";
+    vi.advanceTimersByTime(1000); await d.stop();
+    expect(f.sessions[0].frames[0]).toEqual(original);
+    expect(f.history[0].processing).toBe("raw");
+    f.nextText = "候选"; await d.retryHistory(f.history[0].id);
+    expect(f.sessions[1].frames[0]).toEqual(original);
+  });
+
+  it("keeps polishing after ASR and falls back to raw within the shared 30 second budget", async () => {
+    f.delayMs = 18000;
+    vi.mocked(polishText).mockImplementationOnce(() => new Promise<string>(() => {}));
+    await d.start(); d.pushPcm(tone()); vi.advanceTimersByTime(1000);
+    const releasedAt = Date.now(), finished = d.stop();
+    await vi.advanceTimersByTimeAsync(18000);
+    expect(polishText).toHaveBeenCalledWith(expect.objectContaining({ quietMode: true }), "轻声输入内容", expect.any(Function), expect.any(AbortSignal));
+    expect(f.history).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(12000); await finished;
+    expect(Date.now() - releasedAt).toBe(30000);
+    expect(f.sessions).toHaveLength(1);
+    expect(f.history[0]).toMatchObject({ raw: "轻声输入内容", text: "轻声输入内容" });
+  });
+
+  it("cancels a manual candidate and discards late provider results", async () => {
+    await d.start(); d.pushPcm(tone()); vi.advanceTimersByTime(1000); await d.stop();
+    vi.mocked(clipboard.writeText).mockClear(); f.delayMs = 1000;
+    const retry = d.retryHistory(f.history[0].id);
+    await vi.advanceTimersByTimeAsync(0); expect(d.cancelByKey()).toBe(true);
+    expect((await retry).ok).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.history[0].candidates).toBeUndefined();
+    expect(clipboard.writeText).not.toHaveBeenCalled(); expect(pasteText).not.toHaveBeenCalled();
+  });
+
+  it("rejects a hardware interruption even when sample totals match", async () => {
+    await d.start(); const token = send.mock.calls.find(c => c[0] === "recorder:start")![1].captureToken;
+    d.captureMetadata({ kind: "start", captureToken: token, contextSampleRate: 16000, requested: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+    d.capturePcm(tone(), token, 1); d.captureMetadata({ kind: "interrupted", captureToken: token });
+    d.captureDrained(token, 16000); vi.advanceTimersByTime(1000); await d.stop();
+    expect(f.sessions).toHaveLength(0); expect(f.history[0]).toMatchObject({ failureKind: "integrity", audioComplete: false });
+  });
+
+  it("routes queued tail frames into the queued capture while its drain is pending", async () => {
+    let releasePolish!: (s: string) => void, releaseDrain!: () => void;
+    vi.mocked(polishText).mockImplementationOnce(() => new Promise(resolve => { releasePolish = resolve; }));
+    await d.start(); d.pushPcm(tone()); vi.advanceTimersByTime(1000);
+    const first = d.stop(); await vi.advanceTimersByTimeAsync(0);
+    await d.start(); const starts = send.mock.calls.filter(c => c[0] === "recorder:start"), token = starts[1]![1].captureToken;
+    d.captureMetadata({ kind: "start", captureToken: token, contextSampleRate: 16000, requested: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+    d.capturePcm(tone(80, 8000), token, 1); vi.advanceTimersByTime(1000);
+    drain.mockImplementationOnce(() => new Promise(resolve => { releaseDrain = resolve; }));
+    await d.stop(); releasePolish("第一句"); await first; await vi.advanceTimersByTimeAsync(0);
+    d.capturePcm(tone(80, 8000), token, 2); d.captureDrained(token, 16000); releaseDrain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.history).toHaveLength(2); expect(f.history[1]).toMatchObject({ audioSamples: 16000, audioComplete: true });
+    expect(f.sessions[1].frames.reduce((n: number, frame: Int16Array) => n + frame.length, 0)).toBe(16000);
+  });
+
+  it("does not restart a queued recording cancelled while waiting for tail drain", async () => {
+    let releasePolish!: (s: string) => void, releaseDrain!: () => void;
+    vi.mocked(polishText).mockImplementationOnce(() => new Promise(resolve => { releasePolish = resolve; }));
+    await d.start(); d.pushPcm(tone()); vi.advanceTimersByTime(1000);
+    const first = d.stop(); await vi.advanceTimersByTimeAsync(0);
+    await d.start(); d.pushPcm(tone()); vi.advanceTimersByTime(1000);
+    drain.mockImplementationOnce(() => new Promise(resolve => { releaseDrain = resolve; }));
+    await d.stop(); releasePolish("第一句"); await first; await vi.advanceTimersByTimeAsync(0);
+    d.cancelByKey(); releaseDrain(); await vi.advanceTimersByTimeAsync(0);
+    expect(d.isBusy()).toBe(false); expect(f.history).toHaveLength(1); expect(f.sessions).toHaveLength(1);
+  });
+});
+
+
+it("honors Esc while a failed recording is opening its hotkey retry session", async () => {
+  f.fail = true; await d.start(); d.pushPcm(tone()); vi.advanceTimersByTime(1000); await d.stop();
+  expect(f.sessions).toHaveLength(1); f.fail = false;
+  const retry = d.start(); expect(d.cancelByKey()).toBe(true); await retry;
+  expect(f.sessions).toHaveLength(1); expect(f.history).toHaveLength(1); expect(d.isBusy()).toBe(false);
+});
+
+describe("phone capture diagnostics integration",()=>{
+ it("submits the complete phone recording without starting or draining the PC microphone",async()=>{
+  await d.start(true);d.remoteCaptureStarted({requested:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},actual:{sampleRate:48000},contextSampleRate:16000,streamReadyMs:42});
+  d.remoteCapturePcm(tone(),1);d.remoteCapturePcm(tone(80,100),2);d.remoteCaptureDrained(16100,18);vi.advanceTimersByTime(1100);await d.stop();
+  expect(send).not.toHaveBeenCalledWith("recorder:start",expect.anything());expect(drain).not.toHaveBeenCalled();expect(f.history[0]).toMatchObject({source:"phone",raw:"轻声输入内容",audioSamples:16100,audioComplete:true});expect(f.sessions[0].frames.reduce((n:number,a:Int16Array)=>n+a.length,0)).toBe(16100);
+ });
+ it("does not finalize phone audio before a matching tail drain",async()=>{
+  await d.start(true);d.remoteCaptureStarted({requested:{echoCancellation:true,noiseSuppression:false,autoGainControl:false},actual:{},contextSampleRate:16000,streamReadyMs:10});d.remoteCapturePcm(tone(),1);vi.advanceTimersByTime(1000);await d.stop();expect(f.sessions).toHaveLength(0);expect(f.history[0]).toMatchObject({status:"failed",failureKind:"integrity",audioComplete:false});
+ });
+ it("does not recognize a phone capture whose declared sample count differs",async()=>{
+  await d.start(true);d.remoteCaptureStarted({requested:{echoCancellation:true,noiseSuppression:false,autoGainControl:false},actual:{},contextSampleRate:16000,streamReadyMs:10});
+  d.remoteCapturePcm(tone(),1);d.remoteCaptureDrained(15999);vi.advanceTimersByTime(1000);await d.stop();expect(f.sessions).toHaveLength(0);expect(f.history[0]).toMatchObject({status:"failed",failureKind:"integrity",audioComplete:false,source:"phone"});
+ });
+});
+
+describe("phone DSP profiles", () => {
+  const metadata = {
+    requested: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    actual: {}, contextSampleRate: 16000, streamReadyMs: 2,
+  };
+  const flatten = (frames: Int16Array[]) => frames.flatMap(frame => Array.from(frame));
+  const frames = [tone(330, 33), tone(1500, 15980), tone(80, 11)];
+  const samples = frames.reduce((n, frame) => n + frame.length, 0);
+  const feedPhone = () => {
+    frames.forEach((frame, i) => d.remoteCapturePcm(frame, i + 1));
+    d.remoteCaptureDrained(samples, 12);
+    vi.advanceTimersByTime(1100);
+  };
+
+  it.each(["openai", "seed-asr"] as const)("matches %s production PCM to phone stage 4 with one fixed profile", async provider => {
+    f.settings.asrProvider = provider;
+    Object.assign(f.settings, { seedAsrAuthMode: "api-key", seedAsrApiKey: "fixture-key", seedAsrResourceId: "volc.seedasr.sauc.duration" });
+    f.settings.phoneCapture = { ...DEFAULT_PHONE_CAPTURE, processing: "raw" };
+    const profile: PhoneCaptureSettings = { ...DEFAULT_PHONE_CAPTURE, comparisonPreset: "optimized", processing: "highpass-fixed", fixedGainDb: 12 };
+    await d.start(true, profile);
+    d.remoteCaptureStarted(metadata);
+    profile.processing = "raw"; profile.fixedGainDb = 0;
+    d.remoteCapturePcm(frames[0]!, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    if (provider === "seed-asr") {
+      expect(f.sessions).toHaveLength(1);
+      expect(f.sessions[0].frames[0]).toHaveLength(33);
+      expect(f.sessions[0].frames[0]).not.toEqual(frames[0]);
+    } else {
+      expect(f.sessions).toHaveLength(0);
+    }
+    d.remoteCapturePcm(frames[1]!, 2); d.remoteCapturePcm(frames[2]!, 3);
+    d.remoteCaptureDrained(samples, 12);
+    vi.advanceTimersByTime(1100);
+    await d.stop();
+    expect(f.sessions).toHaveLength(1);
+    const production = flatten(f.sessions[0].frames);
+    expect(production).toHaveLength(samples);
+    expect(production).not.toEqual(flatten(frames));
+
+    d.armDiagnosis(true);
+    await d.start(true, { ...DEFAULT_PHONE_CAPTURE, comparisonPreset: "optimized", processing: "highpass-fixed", fixedGainDb: 12 });
+    d.remoteCaptureStarted(metadata); feedPhone(); await d.stop();
+    const saved = saveDiagnosis.mock.calls[0]![0] as DiagnosisCaptureInput;
+    expect(saved.settings).toMatchObject({ quietMode: true, processing: "highpass-fixed", fixedGainDb: 12, comparisonPreset: "optimized" });
+    expect(saved.phone?.postQuietGainDb).toBe(12);
+    expect(flatten(saved.phone!.postQuietFrames!)).toEqual(production);
+    expect(f.sessions).toHaveLength(1);
+  });
+
+  it.each(["legacy", "effects-off", "optimized"] as const)("records non-quiet %s as raw with its capture preset", async comparisonPreset => {
+    f.settings.quietMode = false;
+    f.settings.quietProcessing = "highpass-gain";
+    f.settings.phoneCapture = { ...DEFAULT_PHONE_CAPTURE, comparisonPreset: "optimized", processing: "highpass-fixed", fixedGainDb: 17 };
+    const snapshot: Readonly<PhoneCaptureSettings> = { ...DEFAULT_PHONE_CAPTURE, comparisonPreset, processing: "highpass-fixed", fixedGainDb: 24 };
+    await d.start(true, snapshot);
+    d.remoteCaptureStarted(metadata); feedPhone(); await d.stop();
+    expect(f.sessions[0].frames).toEqual(frames);
+    d.armDiagnosis(true);
+    await d.start(true, snapshot);
+    d.remoteCaptureStarted(metadata); feedPhone(); await d.stop();
+    const saved = saveDiagnosis.mock.calls[0]![0] as DiagnosisCaptureInput;
+    expect(saved.settings).toMatchObject({ quietMode: false, processing: "raw", comparisonPreset });
+    expect(saved.settings).not.toHaveProperty("fixedGainDb");
+    expect(saved.frames).toEqual(frames);
+    expect(saved.phone).not.toHaveProperty("postQuietFrames");
+    expect(f.sessions).toHaveLength(1);
+  });
+
+  it.each(["legacy", "effects-off", "desktop"] as const)("keeps original desktop quiet PCM for %s", async preset => {
+    f.settings.quietProcessing = "highpass-gain";
+    f.settings.phoneCapture = { ...DEFAULT_PHONE_CAPTURE, comparisonPreset: "optimized", processing: "raw" };
+    if (preset === "desktop") {
+      await d.start(false, { ...DEFAULT_PHONE_CAPTURE, comparisonPreset: "optimized", processing: "raw" });
+      frames.forEach(frame => d.pushPcm(frame));
+      vi.advanceTimersByTime(1100);
+    } else {
+      await d.start(true, { ...DEFAULT_PHONE_CAPTURE, comparisonPreset: preset, processing: "raw", fixedGainDb: 30 });
+      d.remoteCaptureStarted(metadata); feedPhone();
+    }
+    await d.stop();
+    expect(f.sessions[0].frames).toEqual(enhanceQuietAudio(frames, "highpass-gain").frames);
+  });
+});
+
+describe("capture source status", () => {
+  it("identifies phone audio separately from the recognition computer", async () => {
+    await d.start(true); expect(d.status().captureSource).toBe("phone");
+    expect(send).not.toHaveBeenCalledWith("recorder:start", expect.anything());
+    d.cancel(); await d.start(false); expect(d.status().captureSource).toBe("desktop");
+  });
+});
+
+
+describe("new phone recording after an error", () => {
+  const metadata = {
+    requested: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    actual: { sampleRate: 48000, channelCount: 1 }, contextSampleRate: 16000, streamReadyMs: 42,
+  };
+
+  it("keeps immediate phone metadata after a configuration error and completes quiet audio", async () => {
+    f.settings.asrBaseUrl = ""; await d.start(true);
+    expect(d.status().state).toBe("error");
+    f.settings.asrBaseUrl = "https://example.test";
+    // Production index sends metadata immediately after start, before awaiting it.
+    const opening = d.start(true); d.remoteCaptureStarted(metadata); await opening;
+    d.remoteCapturePcm(tone(), 1); d.remoteCaptureDrained(16000, 18);
+    vi.advanceTimersByTime(1000); await d.stop();
+    expect(f.history).toHaveLength(1);
+    expect(f.history[0]).toMatchObject({ source: "phone", quietMode: true,
+      raw: "轻声输入内容", audioSamples: 16000, audioComplete: true });
+    expect(d.status().state).toBe("idle");
+    expect(drain).not.toHaveBeenCalled();
+  });
+
+  it("starts new phone audio while keeping the prior failed recording in history", async () => {
+    f.fail = true; await d.start(); d.pushPcm(tone());
+    vi.advanceTimersByTime(1000); await d.stop();
+    expect(d.status().state).toBe("error");
+    expect(f.history[0]).toMatchObject({ status: "failed", audioComplete: true });
+    const failedId = f.history[0].id;
+    f.fail = false;
+    const opening = d.start(true); d.remoteCaptureStarted(metadata); await opening;
+    expect(d.status()).toMatchObject({ state: "recording", captureSource: "phone" });
+    expect(f.sessions).toHaveLength(1); // Quiet capture submits only on the user's stop.
+    d.remoteCapturePcm(tone(120, 8000), 1); d.remoteCaptureDrained(8000, 12);
+    vi.advanceTimersByTime(600); await d.stop();
+    expect(f.sessions).toHaveLength(2);
+    expect(f.sessions[1].frames.reduce((n: number, frame: Int16Array) => n + frame.length, 0)).toBe(8000);
+    expect(f.history).toHaveLength(2);
+    expect(f.history[0]).toMatchObject({ id: failedId, status: "failed" });
+    expect(f.history[1]).toMatchObject({ source: "phone", audioSamples: 8000, audioComplete: true });
+    expect(d.status().state).toBe("idle");
+  });
+
+  it("still retries retained failed audio when the desktop hotkey starts from error", async () => {
+    f.fail = true; await d.start(); d.pushPcm(tone());
+    vi.advanceTimersByTime(1000); await d.stop();
+    expect(d.status().state).toBe("error");
+    const failedId = f.history[0].id, failedFrames = f.sessions[0].frames.map((frame: Int16Array) => frame.slice());
+    f.fail = false; send.mockClear(); drain.mockClear(); await d.start(false);
+    expect(f.sessions).toHaveLength(2);
+    expect(f.sessions[1].frames).toEqual(failedFrames);
+    expect(send).not.toHaveBeenCalledWith("recorder:start", expect.anything());
+    expect(drain).not.toHaveBeenCalled();
+    expect(f.history).toHaveLength(1);
+    expect(f.history[0]).toMatchObject({ id: failedId, raw: "轻声输入内容" });
+    expect(d.status().state).toBe("idle");
+  });
+});
+
+
+describe("recognition diagnosis capture and isolation", () => {
+  const token = () => send.mock.calls.find(c => c[0] === "recorder:start")![1].captureToken as number;
+  const metadata = (captureToken: number) => d.captureMetadata({ kind: "start", captureToken, contextSampleRate: 16000, requested: { echoCancellation: true, noiseSuppression: false, autoGainControl: false }, actual: { echoCancellation: false } });
+  const assertNoOutput = () => { expect(f.sessions).toHaveLength(0); expect(f.history).toHaveLength(0); expect(polishText).not.toHaveBeenCalled(); expect(pasteText).not.toHaveBeenCalled(); expect(clipboard.writeText).not.toHaveBeenCalled(); };
+
+  it("arms without model credentials and skips all network warmups", async () => {
+    f.settings.asrProvider = "seed-asr"; f.settings.polishEnabled = true;
+    expect(d.armDiagnosis(true)).toEqual({ armed: true }); d.warmUp();
+    expect(preconnectAsr).not.toHaveBeenCalled(); expect(preconnectPolish).not.toHaveBeenCalled();
+    await d.start(); expect(d.diagnosisStatus()).toEqual({ armed: false, source: "desktop" });
+    expect(d.status().state).toBe("recording"); d.cancel(); assertNoOutput();
+  });
+  it("copies original desktop PCM and includes the drained final frame without ASR or output", async () => {
+    d.armDiagnosis(true); await d.start(); const t = token(); metadata(t);
+    const head = tone(70,8000), expected = head.slice(), tail = tone(33,8000);
+    d.capturePcm(head,t,1); head.fill(0);
+    drain.mockImplementation(async () => { d.capturePcm(tail,t,2); d.captureDrained(t,16000); });
+    await d.stop();
+    expect(saveDiagnosis).toHaveBeenCalledOnce();
+    const saved = saveDiagnosis.mock.calls[0]![0] as {frames:Int16Array[];source:string;capture:any;settings:any};
+    expect(saved.frames).toEqual([expected,tail]); expect(saved.source).toBe("desktop");
+    expect(saved.capture).toMatchObject({drained:true,samples:16000,frames:2,actual:{echoCancellation:false}});
+    expect(saved.settings).toMatchObject({quietMode:true,provider:"openai",model:"stepaudio-3-asr-max"});
+    expect(d.isBusy()).toBe(false); expect(d.diagnosisStatus()).toEqual({armed:false}); assertNoOutput();
+  });
+  it("saves complete phone PCM and never starts the computer microphone", async () => {
+    d.armDiagnosis(true); await d.start(true);
+    d.remoteCaptureStarted({requested:{echoCancellation:true,noiseSuppression:false,autoGainControl:false},actual:{echoCancellation:true},contextSampleRate:16000,streamReadyMs:4});
+    const audio = tone(45); d.remoteCapturePcm(audio,1); d.remoteCaptureDrained(audio.length,12);
+    await d.stop(); expect(drain).not.toHaveBeenCalled();
+    expect(send.mock.calls.some(c=>c[0]==="recorder:start")).toBe(false);
+    expect(saveDiagnosis).toHaveBeenCalledWith(expect.objectContaining({source:"phone",frames:[audio]})); assertNoOutput();
+  });
+  it.each(["sequence","sample-count","missing-drain","empty","interrupted"])("rejects %s capture without creating a saved recording", async issue => {
+    d.armDiagnosis(true); await d.start(); const t=token(); metadata(t);
+    if(issue!=="empty") d.capturePcm(tone(),t,issue==="sequence"?2:1);
+    if(issue!=="missing-drain") d.captureDrained(t,issue==="empty"?0:issue==="sample-count"?16001:16000);
+    if(issue==="interrupted") d.captureMetadata({kind:"interrupted",captureToken:t});
+    await d.stop(); expect(saveDiagnosis).not.toHaveBeenCalled(); expect(d.status().state).toBe("error"); expect(d.isBusy()).toBe(false); assertNoOutput();
+  });
+  it("saves optimized phone diagnosis with a 48 kHz context and a drained 16 kHz PCM tail", async () => {
+    d.armDiagnosis(true); await d.start(true, { ...DEFAULT_PHONE_CAPTURE, comparisonPreset: "optimized" });
+    d.remoteCaptureStarted({ requested: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      actual: { sampleRate: 48000 }, contextSampleRate: 48000, streamReadyMs: 353 });
+    // Match the failing Android recording's packet count and short final packet.
+    const audio = tone(90, 161835);
+    for (let offset = 0; offset < audio.length; offset += 320) d.remoteCapturePcm(audio.subarray(offset, offset + 320), 1 + offset / 320);
+    d.remoteCaptureDrained(audio.length, 514);
+    await d.stop();
+    expect(saveDiagnosis).toHaveBeenCalledOnce();
+    const saved = saveDiagnosis.mock.calls[0]![0] as DiagnosisCaptureInput;
+    expect(saved.source).toBe("phone");
+    expect(saved.settings.comparisonPreset).toBe("optimized");
+    expect(saved.capture).toMatchObject({ contextSampleRate: 48000, sampleRate: 16000, sampleCount: 161835, frameCount: 506, drained: true });
+    expect(saved.capture?.issue).toBeUndefined();
+    expect(saved.frames.at(-1)).toEqual(audio.slice(161600));
+    expect(d.status().state).toBe("idle"); assertNoOutput();
+  });
+  it.each(["desktop-rate", "legacy-rate", "optimized-sequence", "optimized-sample-count", "optimized-missing-drain"])("still rejects %s", async problem => {
+    const desktop = problem === "desktop-rate";
+    const requested = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    d.armDiagnosis(true);
+    if (desktop) {
+      await d.start(); const t = token();
+      d.captureMetadata({ kind: "start", captureToken: t, contextSampleRate: 48000, requested });
+      d.capturePcm(tone(), t, 1); d.captureDrained(t, 16000);
+    } else {
+      await d.start(true, { ...DEFAULT_PHONE_CAPTURE, comparisonPreset: problem === "legacy-rate" ? "legacy" : "optimized" });
+      d.remoteCaptureStarted({ requested, actual: {}, contextSampleRate: 48000, streamReadyMs: 1 });
+      d.remoteCapturePcm(tone(), problem === "optimized-sequence" ? 2 : 1);
+      if (problem !== "optimized-missing-drain") d.remoteCaptureDrained(problem === "optimized-sample-count" ? 16001 : 16000);
+    }
+    await d.stop();
+    expect(saveDiagnosis).not.toHaveBeenCalled(); expect(d.status().state).toBe("error"); assertNoOutput();
+  });
+  it("does not save a phone recording when its connection drops", async () => {
+    d.armDiagnosis(true); await d.start(true);
+    d.remoteCaptureStarted({requested:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},actual:{},contextSampleRate:16000,streamReadyMs:0});
+    d.remoteCapturePcm(tone(),1); d.captureProblem(); d.cancel(); await d.stop();
+    expect(saveDiagnosis).not.toHaveBeenCalled(); expect(d.isBusy()).toBe(false); assertNoOutput();
+  });
+  it("does not save when draining fails", async () => {
+    d.armDiagnosis(true); await d.start(); const t=token(); metadata(t); d.capturePcm(tone(),t,1);
+    drain.mockRejectedValue(new Error("pipe unavailable")); await d.stop();
+    expect(saveDiagnosis).not.toHaveBeenCalled(); expect(d.isBusy()).toBe(false); assertNoOutput();
+  });
+  it("keeps a cancelled draining capture isolated until its drain finishes", async () => {
+    d.armDiagnosis(true); await d.start(); const t=token(); metadata(t); d.capturePcm(tone(),t,1);
+    let release!:()=>void; drain.mockImplementation(()=>new Promise<void>(resolve=>{release=resolve;}));
+    const stopped=d.stop(); d.cancel(); await d.start();
+    expect(send.mock.calls.filter(c=>c[0]==="recorder:start")).toHaveLength(1);
+    release(); await stopped; expect(saveDiagnosis).not.toHaveBeenCalled(); expect(d.status().state).toBe("idle"); assertNoOutput();
+  });
+  it("deletes a newly saved recording when cancelled during the save", async () => {
+    let release!:(record:DiagnosisRecord)=>void;
+    saveDiagnosis.mockImplementation(()=>new Promise<DiagnosisRecord>(resolve=>{release=resolve;}));
+    d.armDiagnosis(true); await d.start(); const t=token(); metadata(t); d.capturePcm(tone(),t,1); d.captureDrained(t,16000);
+    const stopped=d.stop(); await Promise.resolve(); expect(saveDiagnosis).toHaveBeenCalledOnce();
+    d.cancel(); await d.start(); expect(send.mock.calls.filter(c=>c[0]==="recorder:start")).toHaveLength(1);
+    release({id:"saved-then-cancelled",source:"desktop",durationMs:1000} as DiagnosisRecord); await stopped;
+    expect(discardDiagnosis).toHaveBeenCalledWith("saved-then-cancelled"); expect(d.status().state).toBe("idle"); assertNoOutput();
+  });
+  it("reports a storage failure without generating a failed dictation item", async () => {
+    saveDiagnosis.mockRejectedValue(new Error("disk full")); d.armDiagnosis(true); await d.start(); const t=token(); metadata(t); d.capturePcm(tone(),t,1); d.captureDrained(t,16000);
+    await d.stop(); expect(d.status().state).toBe("error"); expect(d.isBusy()).toBe(false); assertNoOutput();
+  });
+  it("cancels after the sample or wall-clock limit instead of retaining partial audio", async () => {
+    d.armDiagnosis(true); await d.start(); d.pushPcm(new Int16Array(16000*120+1));
+    expect(d.isBusy()).toBe(false); expect(saveDiagnosis).not.toHaveBeenCalled();
+    d.armDiagnosis(true); await d.start(); await vi.advanceTimersByTimeAsync(120000);
+    expect(d.isBusy()).toBe(false); expect(saveDiagnosis).not.toHaveBeenCalled(); assertNoOutput();
+  });
+  it("recognizes exactly the chosen PCM once without quiet enhancement, polish or cursor output", async () => {
+    const original=tone(50); f.settings.autoPaste=true;
+    expect(await d.recognizeDiagnosis([original],f.settings)).toBe("轻声输入内容");
+    expect(f.sessions).toHaveLength(1); expect(f.sessions[0].frames).toEqual([original]);
+    expect(startChunkedOpenAiSession).not.toHaveBeenCalled(); expect(f.history).toHaveLength(0);
+    expect(polishText).not.toHaveBeenCalled(); expect(pasteText).not.toHaveBeenCalled(); expect(clipboard.writeText).not.toHaveBeenCalled(); expect(d.isBusy()).toBe(false);
+  });
+  it("rejects concurrent capture or another diagnosis and cancels a provider that ignores cancellation", async () => {
+    f.delayMs=1000; const pending=d.recognizeDiagnosis([tone()],f.settings); await vi.advanceTimersByTimeAsync(0);
+    expect(d.isBusy()).toBe(true); await expect(d.recognizeDiagnosis([tone()],f.settings)).rejects.toThrow(); expect(()=>d.armDiagnosis(true)).toThrow();
+    await d.start(); expect(send.mock.calls.some(c=>c[0]==="recorder:start")).toBe(false);
+    const result=expect(pending).rejects.toMatchObject({name:"AbortError"}); expect(d.cancelByKey()).toBe(true); await result;
+    await vi.advanceTimersByTimeAsync(1000); expect(d.isBusy()).toBe(false); expect(d.status().state).toBe("idle");
+    expect(f.sessions[0].cancel).toHaveBeenCalled(); expect(f.history).toHaveLength(0); expect(pasteText).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("streaming quiet integration and stop timings", () => {
+  function seed(quietMode: boolean) {
+    Object.assign(f.settings, { asrProvider: "seed-asr", seedAsrAuthMode: "api-key", seedAsrApiKey: "fixture-key", seedAsrResourceId: "volc.seedasr.sauc.duration", quietMode, quietProcessing: "raw" });
+  }
+  it.each([
+    ["resolve", "recording"], ["reject", "recording"],
+    ["resolve", "draining"], ["reject", "draining"],
+    ["resolve", "finishing"], ["reject", "finishing"],
+  ] as const)("isolates cancelled A drain %s while B is %s and completes B with its own timings", async (outcome, phase) => {
+    seed(true);
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+      return { promise, resolve, reject };
+    };
+    const aDrain = deferred<void>();
+    const bDrain = deferred<void>();
+    const bResult = deferred<string>();
+    drain.mockImplementationOnce(() => aDrain.promise).mockImplementationOnce(() => bDrain.promise);
+    const record = async (pcm: Int16Array) => {
+      await d.start();
+      const token = send.mock.calls.filter(call => call[0] === "recorder:start").at(-1)![1].captureToken as number;
+      d.captureMetadata({ kind: "start", captureToken: token, requested: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, actual: {}, contextSampleRate: 16000, streamReadyMs: 1 });
+      d.capturePcm(pcm, token, 1);
+      await vi.advanceTimersByTimeAsync(0);
+      return token;
+    };
+    const aToken = await record(tone(1000));
+    vi.advanceTimersByTime(1000);
+    const aStopped = d.stop();
+    expect(drain).toHaveBeenLastCalledWith(aToken);
+    d.cancel();
+    vi.advanceTimersByTime(40);
+    const bToken = await record(tone(2000, 8000));
+    expect(bToken).not.toBe(aToken);
+    expect(f.sessions).toHaveLength(2);
+    const [aProvider, bProvider] = f.sessions;
+    bProvider.finish.mockImplementationOnce(() => bResult.promise);
+    bProvider.getDiagnostics = () => ({ queuedAudioMs: 13, audioTailMs: 17, finalResponseMs: 103 });
+    expect(aProvider.cancel).toHaveBeenCalledOnce();
+    expect(aProvider.finish).not.toHaveBeenCalled();
+    expect(bProvider.frames.reduce((n: number, frame: Int16Array) => n + frame.length, 0)).toBe(8000);
+    expect(d.status().state).toBe("recording");
+    const settleA = async () => {
+      const fields = ["session", "finishing", "closingSession", "finalizing", "timing", "deadlineAt", "stoppedMono", "releasedAt", "retryingAudio", "cachedSamples"] as const;
+      const before = fields.map(key => Reflect.get(d, key));
+      const state = d.status().state;
+      const sends = send.mock.calls.length;
+      if (outcome === "resolve") aDrain.resolve();
+      else aDrain.reject(new Error("A drain failed after cancellation"));
+      await aStopped;
+      fields.forEach((key, i) => expect(Reflect.get(d, key), key).toBe(before[i]));
+      expect(d.status().state).toBe(state);
+      expect(d.isBusy()).toBe(true);
+      expect(send).toHaveBeenCalledTimes(sends);
+      expect(bProvider.cancel).not.toHaveBeenCalled();
+      expect(bProvider.finish).toHaveBeenCalledTimes(phase === "finishing" ? 1 : 0);
+      expect(f.history).toHaveLength(0);
+      expect(pasteText).not.toHaveBeenCalled();
+    };
+    if (phase === "recording") await settleA();
+    vi.advanceTimersByTime(400);
+    const bStopped = d.stop();
+    expect(drain).toHaveBeenCalledTimes(2);
+    expect(drain).toHaveBeenLastCalledWith(bToken);
+    const bDeadline = Reflect.get(d, "deadlineAt");
+    expect(bDeadline).toBeGreaterThan(Date.now());
+    vi.advanceTimersByTime(80);
+    if (phase === "draining") {
+      await settleA();
+      await d.stop(); // A's finally must not unlock B's pending drain.
+      expect(drain).toHaveBeenCalledTimes(2);
+    }
+    d.captureDrained(bToken, 8000);
+    bDrain.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bProvider.finish).toHaveBeenCalledOnce();
+    expect(d.status().state).toBe("transcribing");
+    expect(Reflect.get(d, "finalizing")).toBe(true);
+    expect(Reflect.get(d, "deadlineAt")).toBe(bDeadline);
+    if (phase === "finishing") await settleA();
+    vi.advanceTimersByTime(120);
+    bResult.resolve("B 独立完成");
+    await bStopped;
+    expect(bProvider.cancel).not.toHaveBeenCalled();
+    expect(aProvider.cancel).toHaveBeenCalledOnce();
+    expect(aProvider.finish).not.toHaveBeenCalled();
+    expect(f.history).toHaveLength(1);
+    expect(f.history[0]).toMatchObject({ text: "B 独立完成", raw: "B 独立完成", durationMs: 400, audioSamples: 8000, audioComplete: true,
+      timing: { source: "desktop", provider: "seed-asr", outcome: "success", captureDrainMs: 80, recognitionMs: 120, totalAfterStopMs: 200, queuedAudioMs: 13, audioTailMs: 17, finalResponseMs: 103 } });
+    expect(d.status()).toMatchObject({ state: "idle", partial: "B 独立完成" });
+    expect(d.isBusy()).toBe(false);
+    expect(Reflect.get(d, "closingSession")).toBeNull();
+    expect(Reflect.get(d, "deadlineAt")).toBe(0);
+  });
+  it.each([[true, 16000], [false, 16000], [true, 48000], [false, 48000]] as const)("sends phone audio before stop, with quietMode=%s and context rate %s, and persists independent stage timings", async (quiet, contextSampleRate) => {
+    seed(quiet); f.delayMs=250;
+    await d.start(true, { ...DEFAULT_PHONE_CAPTURE, processing: "raw", comparisonPreset: "optimized" });
+    d.remoteCaptureStarted({ requested: {echoCancellation:false,noiseSuppression:false,autoGainControl:false}, actual:{}, contextSampleRate, streamReadyMs:1 });
+    const original=tone(2000); d.remoteCapturePcm(original,1);
+    for(let i=0;i<8;i++) await Promise.resolve();
+    expect(f.sessions).toHaveLength(1);
+    expect(f.sessions[0].frames.reduce((n:number,frame:Int16Array)=>n+frame.length,0)).toBe(16000);
+    expect(f.sessions[0].finish).not.toHaveBeenCalled();
+    f.sessions[0].getDiagnostics=()=>({queuedAudioMs:40,audioTailMs:50,finalResponseMs:200});
+    d.remoteCaptureDrained(16000,5,{phoneDrainMs:20,phoneDeliveryMs:30,phoneStopToDesktopMs:70});
+    vi.advanceTimersByTime(1000);
+    const pending=d.stop(); await vi.advanceTimersByTimeAsync(250); await pending;
+    expect(f.history[0].timing).toMatchObject({source:"phone",provider:"seed-asr",mode:"streaming",quietMode:quiet,phoneDrainMs:20,phoneDeliveryMs:30,phoneStopToDesktopMs:70,recognitionMs:250,totalAfterStopMs:250,queuedAudioMs:40,audioTailMs:50,finalResponseMs:200,outcome:"success"});
+    expect(f.history[0].timing).not.toHaveProperty("captureDrainMs");
+    expect(original).toEqual(tone(2000));
+  });
+  it("does not carry phone stop measurements into the next desktop recording", async()=>{
+    seed(true);await d.start(true);
+    d.remoteCaptureStarted({requested:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},actual:{},contextSampleRate:16000,streamReadyMs:1});
+    d.remoteCapturePcm(tone(),1);d.remoteCaptureDrained(16000,1,{phoneStopToDesktopMs:90});
+    vi.advanceTimersByTime(1000);await d.stop();
+    await d.start();d.pushPcm(tone());vi.advanceTimersByTime(1000);await d.stop();
+    expect(f.history[1].timing).toMatchObject({source:"desktop",outcome:"success"});
+    expect(f.history[1].timing).not.toHaveProperty("phoneStopToDesktopMs");
+  });
+  it("retains failed recognition timings without claiming a final response", async()=>{
+    seed(true);f.error=new Error("service rejected request");
+    await d.start();d.pushPcm(tone());for(let i=0;i<8;i++)await Promise.resolve();
+    f.sessions[0].getDiagnostics=()=>({queuedAudioMs:200});
+    vi.advanceTimersByTime(1000);await d.stop();
+    expect(f.history[0].timing).toMatchObject({source:"desktop",outcome:"error",mode:"streaming",queuedAudioMs:200});
+    expect(f.history[0].timing).not.toHaveProperty("finalResponseMs");
+  });
+});
+
+
+describe("desktop fixed-gain defaults without changing phone presets", () => {
+  it.each([["seed-asr", undefined, 16], ["openai", undefined, 16], ["seed-asr", 8, 8], ["openai", 8, 8]] as const)("sends desktop fixed gain to mocked %s (setting %s, effective %s dB)", async (asrProvider, configuredGain, effectiveGain) => {
+    f.settings.quietFixedGainDb = configuredGain;
+    f.settings.asrProvider = asrProvider;
+    Object.assign(f.settings, { seedAsrAuthMode: "api-key", seedAsrApiKey: "test-only", seedAsrResourceId: "volc.seedasr.sauc.duration" });
+    const input = tone(80, 16137), chunks = [input.subarray(0, 37), input.subarray(37, 9999), input.subarray(9999)];
+    await d.start();
+    for (const frame of chunks) d.pushPcm(frame);
+    await vi.advanceTimersByTimeAsync(1100);
+    await d.stop();
+    expect(f.sessions).toHaveLength(1);
+    const flat = (frames: Int16Array[]) => frames.flatMap(frame => Array.from(frame));
+    expect(flat(f.sessions[0].frames)).toEqual(flat(renderQuietAudio(chunks, "highpass-fixed", asrProvider === "seed-asr", effectiveGain).frames));
+  });
+  it.each(["legacy", "effects-off", "optimized"] as const)("keeps the old %s phone PCM with the new shared desktop default", async comparisonPreset => {
+    f.settings.quietProcessing = "highpass-fixed";
+    const frames = [tone(80, 16000)];
+    await d.start(true, { ...DEFAULT_PHONE_CAPTURE, comparisonPreset, fixedGainDb: 12 });
+    d.remoteCaptureStarted({ requested: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, actual: {}, contextSampleRate: 16000, streamReadyMs: 2 });
+    frames.forEach((frame, i) => d.remoteCapturePcm(frame, i + 1));
+    d.remoteCaptureDrained(16000, 5);
+    await vi.advanceTimersByTimeAsync(1000);
+    await d.stop();
+    const expected = renderQuietAudio(frames, comparisonPreset === "optimized" ? "highpass-fixed" : "highpass-gain", false,
+      comparisonPreset === "optimized" ? 12 : undefined);
+    expect(f.sessions[0].frames).toEqual(expected.frames);
+  });
+});
+
+
+// Real Dictation + PhoneCaptureReceiver/DSP; only ASR and desktop side effects are mocked.
+describe("remote zero-dB profile is independent of desktop sixteen-dB default", () => {
+  it.each(["seed-asr", "openai"] as const)("sends phone 0 dB PCM, never desktop 16 dB PCM, to mocked %s", async asrProvider => {
+    Object.assign(f.settings, { asrProvider, quietMode: true, quietProcessing: "highpass-fixed", quietFixedGainDb: 16,
+      phoneCapture: { ...DEFAULT_PHONE_CAPTURE, fixedGainDb: 0 }, seedAsrAuthMode: "api-key",
+      seedAsrApiKey: "fixture-key", seedAsrResourceId: "volc.seedasr.sauc.duration" });
+    const phone = phoneProtocolFixture();
+    const id = asrProvider === "seed-asr" ? 601 : 602;
+    await startPhoneCapture(phone, id);
+    expect(Reflect.get(d, "phoneQuietProfile")).toMatchObject({ processing: "highpass-fixed", fixedGainDb: 0 });
+    expect(f.settings.quietFixedGainDb).toBe(16);
+    const input = tone(80, 16037);
+    const frames = await sendPhoneRecording(phone, input, id);
+    const flat = (chunks: Int16Array[]) => chunks.flatMap(chunk => Array.from(chunk));
+    const phonePcm = flat(renderQuietAudio(frames, "highpass-fixed", asrProvider === "seed-asr", 0).frames);
+    const desktopPcm = flat(renderQuietAudio(frames, "highpass-fixed", asrProvider === "seed-asr", 16).frames);
+    expect(frames.at(-1)).toHaveLength(37);
+    expect(f.sessions).toHaveLength(1);
+    expect(flat(f.sessions[0].frames)).toEqual(phonePcm);
+    expect(flat(f.sessions[0].frames)).not.toEqual(desktopPcm);
+    expect(f.history[0]).toMatchObject({ source: "phone", audioSamples: 16037, audioComplete: true });
+    expect(phone.messages).not.toContainEqual(expect.objectContaining({ type: "capture-error" }));
+    expect(send.mock.calls.some(call => call[0] === "recorder:start")).toBe(false);
+    expect(drain).not.toHaveBeenCalled();
+  });
+});

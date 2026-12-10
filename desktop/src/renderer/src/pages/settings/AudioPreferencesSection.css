@@ -1,0 +1,42 @@
+.qs-audio-label, .qs-audio-pairing-label { display: flex; align-items: center; gap: 9px; }
+.qs-audio-computer { padding-bottom: 20px; }
+.qs-audio-device-row { padding-bottom: 8px; }
+.qs-audio-device-controls { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.qs-audio-device { width: 260px; border-radius: 16px; text-overflow: ellipsis; }
+.qs-audio-refresh { width: 40px; min-height: 40px; padding: 0; }
+.qs-audio-test { min-width: 92px; }
+.qs-audio-computer :where(button, select):disabled { opacity: .55; cursor: not-allowed; }
+.qs-audio-help, .qs-audio-status, .qs-audio-error { margin: 0; color: var(--qs-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.qs-audio-status:not(:empty), .qs-audio-error { margin-top: 8px; }
+.qs-audio-error { padding: 10px 12px; border: 1px solid var(--qs-border); border-radius: 16px; background: var(--qs-canvas); color: var(--qs-text); }
+.qs-audio-level { display: flex; max-width: 440px; margin-top: 12px; align-items: center; gap: 12px; color: var(--qs-muted); font-size: 12px; line-height: 1.6; }
+.qs-audio-level-label { flex-shrink: 0; }
+.qs-audio-level meter { display: block; width: 100%; min-width: 0; height: 10px; flex: 1; overflow: hidden; appearance: none; border: 0; border-radius: 999px; background: var(--qs-border); }
+.qs-audio-level meter::-webkit-meter-bar { height: 10px; border: 0; border-radius: 999px; background: var(--qs-border); }
+.qs-audio-level meter::-webkit-meter-optimum-value { border-radius: 999px; background: var(--qs-ink); }
+.qs-audio-level meter::-moz-meter-bar { border-radius: 999px; background: var(--qs-ink); }
+.qs-audio-level-value { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+.qs-audio-select { min-width: 160px; }
+.qs-audio-relay { width: 330px; }
+.qs-audio-switch { display: inline-flex; width: 44px; height: 26px; padding: 3px; flex-shrink: 0; align-items: center; border: 0; border-radius: 999px; background: var(--qs-border); transition: background .15s; }
+.qs-audio-switch > span { width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0002; transition: transform .15s; }
+.qs-audio-switch[aria-checked="true"] { background: var(--qs-ink); }
+.qs-audio-switch[aria-checked="true"] > span { transform: translateX(18px); }
+.qs-audio-pairing { display: flex; margin-top: 10px; padding: 20px; align-items: center; gap: 20px; border: 1px solid var(--qs-border); border-radius: 16px; background: var(--qs-canvas); }
+.qs-audio-qr { display: flex; width: 120px; height: 120px; flex-shrink: 0; align-items: center; justify-content: center; border: 1px solid var(--qs-border); border-radius: 16px; background: #fff; color: #0c1754; }
+.qs-audio-pairing-label { font-size: 14px; font-weight: 500; }
+.qs-home .qs-audio-remote { color: var(--qs-ink); }
+.qs-home .qs-audio-remote > .qs-settings-row:first-child { padding-top: 0; }
+@media (max-width: 900px) {
+  .qs-audio-device-controls { max-width: 100%; flex-wrap: wrap; }
+  .qs-audio-device { width: 230px; }
+  .qs-audio-relay { width: 100%; }
+}
+@media (max-width: 520px) {
+  .qs-audio-device-controls { width: 100%; }
+  .qs-audio-device { width: auto; flex: 1 1 100%; }
+  .qs-audio-pairing { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .qs-audio-switch, .qs-audio-switch > span { transition: none; }
+}

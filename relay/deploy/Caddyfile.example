@@ -1,0 +1,4 @@
+# Replace the domain only after your server/domain has been selected.
+relay.your-domain.example {
+    reverse_proxy 127.0.0.1:8788
+}

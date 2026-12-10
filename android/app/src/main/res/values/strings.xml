@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">轻说</string>
+  <string name="server_title">服务地址</string>
+  <string name="configure_first">请先配置自有中转服务</string>
+  <string name="server_hint">填写与电脑一致的自有 HTTPS 中转根地址。两端都能访问该服务时，可跨网络或异地使用。首次连接会校验服务标识与协议，不提供默认公网地址。配对码支持新版 32 位与旧版 12 位十六进制字符。</string>
+  <string name="server_placeholder">自有 HTTPS 服务根地址</string>
+  <string name="check_connect">校验并连接</string>
+  <string name="bad_server">请输入有效 HTTPS 根地址，不含账号、查询参数或片段。</string>
+  <string name="checking_service">正在校验服务…</string>
+  <string name="health_failed">服务校验失败：请确认 HTTPS 证书、地址及 /health 协议 v2 标识。</string>
+  <string name="load_failed">页面连接失败，请检查网络或服务地址。</string>
+  <string name="ssl_failed">HTTPS 证书不可验证，请检查证书与设备时间。</string>
+  <string name="use_service_button">请通过顶部「服务地址」配置可信中转。</string>
+  <string name="welcome_title">手机说话，电脑落字</string>
+  <string name="welcome_body">在电脑开启「手机当麦克风」，为两端配置同一个自有 HTTPS 中转服务，然后扫码或输入配对码。\n\n两端可使用不同网络，电脑需要保持在线。点击开始录音、再次点击结束并提交整段，识别与润色在电脑完成。\n\n你暂未配置服务器。配置前不会请求麦克风，也不会连接原项目的服务。</string>
+  <string name="welcome_error">%1$s\n\n%2$s</string>
+</resources>

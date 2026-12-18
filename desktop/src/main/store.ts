@@ -8,8 +8,7 @@ import type { HistoryItem, Settings, Stats } from "../shared/types";
 import { validateAsrSettingsPatch } from "../shared/asr-config";
 import { EMPTY_STATS, countWords, legacySavedMs, savedMsFor } from "../shared/stats";
 import { resolveLanguage } from "../shared/i18n";
-import { DEFAULT_DESKTOP_QUIET_PROCESSING, DESKTOP_QUIET_FIXED_GAIN_DB } from "./quiet-audio";
-import { DEFAULT_PHONE_CAPTURE, parsePhoneCaptureSettings } from "../shared/phone-capture-settings";
+import { DEFAULT_DESKTOP_QUIET_PROCESSING } from "./quiet-audio";
 
 // 系统语言决定默认识别语言与简繁输出；本地模型默认统一 SenseVoice（唯一内置、官方分发的模型）。只影响全新用户默认值
 const SYS_LOCALE = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase();
@@ -35,11 +34,11 @@ export const DEFAULT_SETTINGS: Settings = {
   muteWhileRecording: false,
   quietMode: false,
   quietEchoCancellation: true,
-  phoneCapture: DEFAULT_PHONE_CAPTURE,
   quietProcessing: DEFAULT_DESKTOP_QUIET_PROCESSING,
-  quietFixedGainDb: DESKTOP_QUIET_FIXED_GAIN_DB,
-  quietFixedGainMigrated: false,
-  quietFallbackProcessing: "raw",
+  // Retained for old config shape. Desktop runtime ignores the legacy fixed gain.
+  quietFixedGainDb: undefined,
+  quietFixedGainMigrated: true,
+  quietFallbackProcessing: DEFAULT_DESKTOP_QUIET_PROCESSING,
   micDeviceId: "",
   polishEnabled: false,
   polishBaseUrl: "",
@@ -225,7 +224,6 @@ try {
 let persistErrorHandler: ((error: unknown) => void) | null = null;
 // Startup reads can precede UI registration. Deliver an early failure once it is ready.
 let pendingPersistError: { error: unknown } | null = null;
-let quietFixedGainMigrationFailed = false;
 
 export function onPersistError(handler: (error: unknown) => void): void {
   persistErrorHandler = handler;
@@ -268,18 +266,17 @@ function knownSettings(settings: Partial<Settings>): Partial<Settings> {
 
 export function getSettings(): Settings {
   let stored = store.get("settings");
-  // Migrate the desktop preference once; later user-selected legacy processing must survive.
-  // Persist the original object, not merged/normalized defaults or any phone capture fields.
-  if (!stored.quietFixedGainMigrated && stored.quietProcessing === "highpass-gain") {
-    const migrated: Settings = { ...stored, quietProcessing: "highpass-fixed", quietFixedGainMigrated: true };
-    if (!quietFixedGainMigrationFailed) {
-      quietFixedGainMigrationFailed = !persist("settings", migrated, true,
-        "Fixed-gain migration failed: runtime uses highpass-fixed; migration not persisted. Automatic retry only after restart.");
-    }
-    // Keep processing deterministic on failure without reporting disk migration as complete.
-    stored = quietFixedGainMigrationFailed ? { ...stored, quietProcessing: "highpass-fixed" } : migrated;
+  // The adaptive processing migration is independent of retired phone settings.
+  const normalized: Settings = { ...stored, quietProcessing: "adaptive", quietFallbackProcessing: "adaptive", quietFixedGainDb: undefined, quietFixedGainMigrated: true };
+  if (stored.quietProcessing !== normalized.quietProcessing ||
+      stored.quietFallbackProcessing !== normalized.quietFallbackProcessing ||
+      stored.quietFixedGainDb !== normalized.quietFixedGainDb ||
+      stored.quietFixedGainMigrated !== normalized.quietFixedGainMigrated) {
+    if (persist("settings", normalized, true, "Adaptive desktop processing migration failed")) stored = normalized;
+    else stored = { ...stored, quietProcessing: "adaptive", quietFallbackProcessing: "adaptive", quietFixedGainDb: undefined, quietFixedGainMigrated: true };
   }
-  const merged = { ...DEFAULT_SETTINGS, ...knownSettings(stored), phoneCapture: { ...DEFAULT_PHONE_CAPTURE, ...parsePhoneCaptureSettings(stored.phoneCapture).patch } };
+  const merged = { ...DEFAULT_SETTINGS, ...knownSettings(stored),
+    quietProcessing: "adaptive" as const, quietFallbackProcessing: "adaptive" as const, quietFixedGainDb: undefined, quietFixedGainMigrated: true };
   // 旧配置没有 localModel 字段时按识别语言回落：CJK 语言下 Parakeet 输出拉丁化文本，近乎不可用
   if (stored.localModel === undefined && /^(zh|ja|ko|yue)/.test(merged.language)) {
     merged.localModel = "sensevoice-small";
@@ -299,7 +296,7 @@ export function resetSettingsToDefaults(): Settings {
   const current = getSettings();
   const next: Settings = {
     ...DEFAULT_SETTINGS,
-    quietFixedGainMigrated: current.quietFixedGainMigrated || quietFixedGainMigrationFailed,
+    quietFixedGainMigrated: true,
     hotwords: current.hotwords,
     remoteRelayUrl: current.remoteRelayUrl,
     remoteRelayRoom: current.remoteRelayRoom,
@@ -311,7 +308,6 @@ export function resetSettingsToDefaults(): Settings {
     persistErrorHandler?.(error);
     throw new Error("设置未能保存，请检查应用数据目录是否可写。");
   }
-  quietFixedGainMigrationFailed = false;
   return next;
 }
 
@@ -321,31 +317,24 @@ export function setSettings(patch: Partial<Settings>): Settings {
   const current = getSettings();
   const submitted = knownSettings(patch);
   const hasQuietProcessing = Object.hasOwn(submitted, "quietProcessing") && submitted.quietProcessing !== undefined;
-  // undefined means no submission, not an instruction to erase the current mode.
-  if (!hasQuietProcessing) delete submitted.quietProcessing;
-  const next: Settings = { ...current, ...submitted, remoteMicMode: "lan",
-    // This marker is local internal state, never an ordinary patch value.
-    quietFixedGainMigrated: current.quietFixedGainMigrated };
-  // An explicit processing preference retires migration even when first boot needed no migration.
-  if (hasQuietProcessing || (quietFixedGainMigrationFailed && current.quietProcessing === "highpass-fixed")) {
-    next.quietFixedGainMigrated = true;
-  }
-  if ("phoneCapture" in patch) next.phoneCapture = { ...DEFAULT_PHONE_CAPTURE, ...current.phoneCapture, ...parsePhoneCaptureSettings(patch.phoneCapture).patch };
+  // Legacy windows and imports may still submit a desktop mode. Accept the patch shape,
+  // then discard the old choice so it cannot reactivate a fixed-gain desktop path.
+  submitted.quietProcessing = "adaptive";
+  submitted.quietFallbackProcessing = "adaptive";
+  submitted.quietFixedGainDb = undefined;
+  submitted.quietFixedGainMigrated = true;
+  const next: Settings = { ...current, ...submitted, remoteMicMode: "lan", quietProcessing: "adaptive", quietFallbackProcessing: "adaptive", quietFixedGainDb: undefined, quietFixedGainMigrated: true };
   const saved = persist("settings", next, true);
-  // The mode and completion marker commit together; failed saves must not claim completion.
-  if (saved) quietFixedGainMigrationFailed = false;
-  else next.quietFixedGainMigrated = current.quietFixedGainMigrated;
   if (!saved && hasQuietProcessing) throw new Error("\u684c\u9762\u5904\u7406\u8bbe\u7f6e\u672a\u80fd\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u5e94\u7528\u6570\u636e\u76ee\u5f55\u662f\u5426\u53ef\u5199\u3002");
   if (!saved && "diagnosticsExportDir" in patch) throw new Error("Diagnostics export directory could not be saved; check application data directory permissions.");
   if (!saved && "quietMode" in patch) throw new Error("轻声设置未能保存，请检查应用数据目录是否可写。");
   if (!saved && "polishEnabled" in patch) throw new Error("智能润色设置未能保存，请检查应用数据目录是否可写。");
-  if (!saved && "phoneCapture" in patch) throw new Error("手机采集设置未能保存，请检查应用数据目录是否可写。");
   return next;
 }
 
 /** 不随导出文件流转的字段：凭证明文落盘有泄露风险，micDeviceId 绑定本机音频设备 */
 // Migration completion is machine-local; old import fields are ignored and counted.
-const NON_PORTABLE_KEYS: ReadonlyArray<keyof Settings> = ["polishApiKey", "asrApiKey", "doubaoAppKey", "micDeviceId", "seedAsrApiKey", "seedAsrAppId", "seedAsrAccessToken", "quietFixedGainMigrated"];
+const NON_PORTABLE_KEYS: ReadonlyArray<keyof Settings> = ["polishApiKey", "asrApiKey", "doubaoAppKey", "micDeviceId", "seedAsrApiKey", "seedAsrAppId", "seedAsrAccessToken", "quietMode", "quietProcessing", "quietFixedGainDb", "quietFallbackProcessing", "quietFixedGainMigrated"];
 
 export interface ConfigExport {
   app: "qingshuo";
@@ -389,12 +378,6 @@ export function parseConfigImport(
     if (value === undefined) continue;
     if (NON_PORTABLE_KEYS.includes(key)) {
       ignored++;
-      continue;
-    }
-    if (key === "phoneCapture") {
-      const parsed = parsePhoneCaptureSettings(value);
-      ignored += parsed.ignored;
-      if (Object.keys(parsed.patch).length) patch.phoneCapture = { ...DEFAULT_PHONE_CAPTURE, ...getSettings().phoneCapture, ...parsed.patch };
       continue;
     }
     const def = DEFAULT_SETTINGS[key];

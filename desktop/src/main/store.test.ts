@@ -72,10 +72,10 @@ describe("retired writing-style configuration", () => {
 
 
 describe("quiet setting persistence", () => {
-  it("persists and exports the new preference, rejecting removed fields on import", () => {
-    setSettings({quietMode:true});expect(getSettings().quietMode).toBe(true);expect(buildConfigExport().settings.quietMode).toBe(true);
+  it("retains the legacy phone flag locally while excluding it from portable desktop settings", () => {
+    setSettings({quietMode:true});expect(getSettings().quietMode).toBe(true);expect(buildConfigExport().settings).not.toHaveProperty("quietMode");
     const imported = parseConfigImport(JSON.stringify({app:"qingshuo",configVersion:1,settings:{quietMode:true,hotkeyToggle:"Alt+Q",enhancedVad:true}}));
-    expect(imported!.settings).toMatchObject({quietMode:true});expect(imported!.ignored).toBe(2);
+    expect(imported!.settings).toEqual({});expect(imported!.ignored).toBe(3);
   });
   it("reports failed quiet preference writes instead of returning an unsaved on state", () => {
     fixtures.failWrites=true;expect(()=>setSettings({quietMode:true})).toThrow("轻声设置未能保存");expect(getSettings().quietMode).toBe(false);
@@ -188,59 +188,22 @@ describe("Seed configuration persistence and portability", () => {
 });
 
 
-describe("phone capture settings whitelist", () => {
-  const defaults = {
-    echoCancellation: false, noiseSuppression: false, autoGainControl: false,
-    processing: "highpass-fixed", fixedGainDb: 0, comparisonPreset: "optimized",
-  } as const;
-
-  it("sanitizes old stored profiles on read and export without exposing nested credentials", () => {
-    const persisted = fixtures.stores.get("qingshuo")!.data.settings;
-    delete persisted.phoneCapture;
-    expect(getSettings().phoneCapture).toEqual(defaults);
-    persisted.phoneCapture = {
-      noiseSuppression: true, echoCancellation: "true", autoGainControl: 1,
-      processing: "gain", comparisonPreset: "unknown", fixedGainDb: "24",
-      asrApiKey: "nested-api-key", relayCertificate: "nested-private-certificate",
-    };
-    const expected = { ...defaults, noiseSuppression: true };
-    expect(getSettings().phoneCapture).toEqual(expected);
-    expect(buildConfigExport().settings.phoneCapture).toEqual(expected);
-    expect(getSettings().asrApiKey).toBe("local-asr-key");
+describe("retired phone settings", () => {
+  it.each(["legacy", "effects-off", "optimized"])("drops stored %s on read, export and old-window save", comparisonPreset => {
+    const phoneCapture = { comparisonPreset, echoCancellation: true, processing: "highpass-fixed", fixedGainDb: 30 };
+    fixtures.stores.get("qingshuo")!.data.settings.phoneCapture = phoneCapture;
+    expect(getSettings()).not.toHaveProperty("phoneCapture");
+    expect(buildConfigExport().settings).not.toHaveProperty("phoneCapture");
+    const next = setSettings({ phoneCapture, theme: "dark" } as Partial<Settings>);
+    expect(next.theme).toBe("dark"); expect(next).not.toHaveProperty("phoneCapture");
+    expect(fixtures.stores.get("qingshuo")!.data.settings).not.toHaveProperty("phoneCapture");
   });
-
-  it("merges only valid nested fields and leaves the other settings intact", () => {
-    setSettings({ phoneCapture: { ...defaults, echoCancellation: true, autoGainControl: true, fixedGainDb: 30, processing: "highpass", comparisonPreset: "legacy" } });
-    const expected = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, fixedGainDb: 30, processing: "highpass", comparisonPreset: "legacy" };
-    for (const fixedGainDb of [-1, 31, Infinity, NaN, "12"]) {
-      const next = setSettings({ phoneCapture: { noiseSuppression: true, echoCancellation: 0, processing: "gain", comparisonPreset: "invalid", fixedGainDb, token: "nested-secret" } } as unknown as Partial<Settings>);
-      expect(next.phoneCapture).toEqual(expected);
-      expect(fixtures.stores.get("qingshuo")!.data.settings.phoneCapture).toEqual(expected);
-    }
-    expect(getSettings().polishApiKey).toBe("local-polish-key");
-  });
-
-  it("counts rejected nested import fields individually and merges valid fields with local values", () => {
-    setSettings({ phoneCapture: { ...defaults, echoCancellation: true, fixedGainDb: 7.5 } });
-    const parsed = parseConfigImport(JSON.stringify({ app: "qingshuo", settings: {
-      theme: "dark", asrApiKey: "top-level-secret", phoneCapture: {
-        noiseSuppression: true, comparisonPreset: "effects-off",
-        fixedGainDb: 31, autoGainControl: "off", processing: "gain", privateKey: "nested-secret",
-      },
-    } }));
-    const expected = { ...defaults, echoCancellation: true, noiseSuppression: true, fixedGainDb: 7.5, comparisonPreset: "effects-off" };
-    expect(parsed).toEqual({ settings: { theme: "dark", phoneCapture: expected }, ignored: 5 });
-    expect(getSettings().phoneCapture).toMatchObject({ noiseSuppression: false, comparisonPreset: "optimized" });
-    setSettings(parsed!.settings);
-    expect(buildConfigExport().settings.phoneCapture).toEqual(expected);
-    expect(getSettings().asrApiKey).toBe("local-asr-key");
-  });
-
-  it.each([null, [], "invalid"])("rejects a malformed nested profile: %j", phoneCapture => {
-    const oldSettings = getSettings().phoneCapture;
-    const parsed = parseConfigImport(JSON.stringify({ app: "qingshuo", settings: { phoneCapture } }));
-    expect(parsed).toEqual({ settings: {}, ignored: 1 });
-    expect(setSettings({ phoneCapture } as unknown as Partial<Settings>).phoneCapture).toEqual(oldSettings);
+  it.each([null, [], "invalid", { comparisonPreset: "optimized", fixedGainDb: 12 }])("counts a retired profile as a single ignored import: %j", phoneCapture => {
+    const parsed = parseConfigImport(JSON.stringify({ app: "qingshuo", settings: { phoneCapture, theme: "dark" } }));
+    expect(parsed).not.toBeNull();
+    expect(parsed!).toEqual({ settings: { theme: "dark" }, ignored: 1 });
+    if (!parsed) throw new Error("expected import result");
+    expect(setSettings(parsed.settings)).not.toHaveProperty("phoneCapture");
   });
 });
 

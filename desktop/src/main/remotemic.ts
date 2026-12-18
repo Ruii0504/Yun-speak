@@ -12,10 +12,8 @@ import type { RemoteMicInfo, StatusPayload } from "../shared/types";
 import { currentLanguage, t } from "./i18n";
 import { phonePage } from "../../../relay/src/phone";
 import type { PhoneCaptureEvidence } from "./phone-capture-tap";
-import { DEFAULT_PHONE_CAPTURE } from "../shared/phone-capture-settings";
 import { PhoneCaptureReceiver, type PhoneCaptureStart, type PhoneCaptureTiming } from "./phone-capture";
 import { relayAddress } from "./relay-address";
-import { getSettings } from "./store";
 import { certificateFingerprint, discoverLanAddresses, lanPairingUrl, reusableLanCertificate } from "./lan-pairing";
 
 const PORT_BASE = 43117;
@@ -111,19 +109,6 @@ export function refreshRemoteMicConfig(): void {
   if (wss) for (const ws of wss.clients) receivers.get(ws)?.config();
   if (relayWs?.readyState === WebSocket.OPEN && relayPhoneConnected) receivers.get(relayWs)?.config();
 }
-/** The hidden public relay keeps its old capture behavior. Never change PC recorder defaults here. */
-export function remoteCaptureConfig(s: ReturnType<typeof getSettings>, local: boolean) {
-  const legacy = { quietMode: s.quietMode, echoCancellation: s.quietMode ? s.quietEchoCancellation !== false : true };
-  if (!local) return legacy;
-  const phone = { ...DEFAULT_PHONE_CAPTURE, ...s.phoneCapture };
-  if (phone.comparisonPreset === "legacy") return { ...legacy, comparisonPreset: phone.comparisonPreset };
-  const custom = phone.comparisonPreset === "optimized";
-  return { quietMode: s.quietMode, comparisonPreset: phone.comparisonPreset,
-    echoCancellation: custom && phone.echoCancellation, noiseSuppression: custom && phone.noiseSuppression,
-    autoGainControl: custom && phone.autoGainControl,
-    ...(custom ? { processing: phone.processing, fixedGainDb: phone.fixedGainDb } : {}) };
-}
-
 function receiverFor(d: RemoteMicDeps, ws: WebSocket): PhoneCaptureReceiver {
   let receiver = receivers.get(ws);
   if (receiver) return receiver;
@@ -132,11 +117,10 @@ function receiverFor(d: RemoteMicDeps, ws: WebSocket): PhoneCaptureReceiver {
     ...(local ? { diagnosisConsent: d.diagnosisConsent,
       evidence: (value: PhoneCaptureEvidence) => { if (activeWs === ws) d.captureEvidence?.(value); } } : {}),
     isBusy: () => d.isBusy() || Boolean(activeWs),
-    settings: () => remoteCaptureConfig(getSettings(), local),
     start: async capture => {
       activeWs = ws; activeCaptureId = capture.id;
       const starting = startingCapture = { ws, id: capture.id };
-      log.info("phone capture start", { id: capture.id, preset: capture.profile.comparisonPreset, contextSampleRate: capture.contextSampleRate, pcmSampleRate: 16000 });
+      log.info("phone capture start", { id: capture.id, contextSampleRate: capture.contextSampleRate, pcmSampleRate: 16000 });
       try { await d.start(capture); }
       finally { if (startingCapture === starting) startingCapture = null; }
     },

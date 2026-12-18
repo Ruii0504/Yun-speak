@@ -181,7 +181,6 @@ const EXTRA: Record<string, Record<string, string>> = {
     "footer": "Tap to start recording; tap again to stop and send. Keep your PC online and place the cursor in the target input.",
     "secure": "Microphone access needs trusted HTTPS. Open the HTTPS address shown on your PC.",
     "unsupported": "This browser cannot use AudioWorklet recording. Update your browser or Android System WebView.",
-    "rateError": "This device cannot provide a 16 kHz audio context. Try an updated browser.",
     "micDenied": "Microphone permission denied. Enable it in browser or app settings, then tap to start recording.",
     "micMissing": "No microphone found. Check your device microphone.",
     "micBusy": "Microphone unavailable. Close other recording apps and try again.",
@@ -191,14 +190,12 @@ const EXTRA: Record<string, Record<string, string>> = {
     "flushFailed": "Audio could not finish completely. This recording was cancelled; tap to try again.",
     "acceptTimeout": "Your PC did not accept this recording. Check its connection and try again.",
     "waitingConfig": "Connected. Waiting for your PC recording settings…",
-    "configError": "Your PC must support recording protocol v2. Update or reconnect it.",
     "interrupted": "Recording cancelled. Tap to start a new recording.",
     "networkError": "Audio transmission interrupted. This recording was cancelled.",
-    "quiet": "Quiet voice",
-    "normal": "Normal voice",
-    "aecOn": "Echo cancellation on",
-    "aecOff": "Echo cancellation off",
-    "modeWaiting": "Settings come from your PC",
+    "captureHint": "Your phone captures sound. Your computer processes and transcribes it.",
+    "configError": "Update your desktop app to support raw audio capture, then reconnect.",
+    "rateError": "The audio sample rate must be between 16 and 384 kHz. Try another browser.",
+    "effectsError": "Recording stopped. Your browser could not disable audio processing: ",
     "preview": "Your PC transcript will appear here",
     "permissionHint": "Allow microphone access on first use. Tap to start recording; tap again to stop and release the microphone.",
     "service": "Service address",
@@ -229,7 +226,6 @@ const EXTRA: Record<string, Record<string, string>> = {
     "footer": "点击开始录音，再次点击结束并发送。请保持电脑在线，并将光标放在目标输入框。",
     "secure": "麦克风需要可信 HTTPS。请使用电脑提供的 HTTPS 地址，普通局域网 HTTP 地址无法录音。",
     "unsupported": "当前浏览器不支持 AudioWorklet 录音，请更新浏览器或 Android 系统 WebView。",
-    "rateError": "当前设备无法提供 16 kHz 音频上下文，请尝试更新后的浏览器。",
     "micDenied": "麦克风权限未允许。请在浏览器或应用设置中开启，再点击开始录音。",
     "micMissing": "未找到可用麦克风，请检查设备。",
     "micBusy": "麦克风暂不可用，请关闭其他录音应用后重试。",
@@ -239,14 +235,12 @@ const EXTRA: Record<string, Record<string, string>> = {
     "flushFailed": "音频未能完整结束，本次已取消，请点击重新录音。",
     "acceptTimeout": "电脑未接受本次录音，请检查连接后重试。",
     "waitingConfig": "已连接，等待电脑下发录音设置…",
-    "configError": "电脑需支持录音协议 v2，请更新或重新连接。",
     "interrupted": "本次录音已取消，点击可重新开始。",
     "networkError": "音频发送中断，本次录音已取消。",
-    "quiet": "轻声模式",
-    "normal": "普通模式",
-    "aecOn": "回声消除已开",
-    "aecOff": "回声消除已关",
-    "modeWaiting": "录音设置由电脑同步",
+    "captureHint": "手机采集声音，电脑负责处理和识别。",
+    "configError": "请更新电脑端以支持原始音频采集，然后重新连接。",
+    "rateError": "音频采样率需在 16–384 kHz 之间，请尝试其他浏览器。",
+    "effectsError": "已停止录音，浏览器无法关闭以下音频处理：",
     "preview": "电脑转写的文字会显示在这里",
     "permissionHint": "首次使用需允许麦克风；点击开始采集，再次点击结束并释放麦克风。",
     "service": "服务地址",
@@ -276,7 +270,6 @@ const EXTRA: Record<string, Record<string, string>> = {
     "footer": "點擊開始錄音，再次點擊結束並傳送。請保持電腦在線，並將游標放在目標輸入框。",
     "secure": "麥克風需要可信 HTTPS，請使用電腦提供的 HTTPS 地址。",
     "unsupported": "請更新瀏覽器或 Android 系統 WebView，以支援 AudioWorklet 錄音。",
-    "rateError": "此裝置無法提供 16 kHz 音訊上下文，請嘗試更新後的瀏覽器。",
     "micDenied": "麥克風權限未允許。請在瀏覽器或應用設定中開啟，再點擊開始錄音。",
     "micPreparing": "正在準備手機麥克風，再次點擊可取消…",
     "pendingReleased": "本次錄音已取消，點擊可重新開始。",
@@ -284,11 +277,10 @@ const EXTRA: Record<string, Record<string, string>> = {
     "flushFailed": "音訊未能完整結束，本次已取消，請點擊重新錄音。",
     "waitingConfig": "已連線，等待電腦下發錄音設定…",
     "interrupted": "本次錄音已取消，點擊可重新開始。",
-    "quiet": "輕聲模式",
-    "normal": "一般模式",
-    "aecOn": "回音消除已開",
-    "aecOff": "回音消除已關",
-    "modeWaiting": "錄音設定由電腦同步",
+    "captureHint": "手機擷取聲音，電腦負責處理和辨識。",
+    "configError": "請更新電腦端以支援原始音訊擷取，然後重新連線。",
+    "rateError": "音訊取樣率須在 16–384 kHz 之間，請嘗試其他瀏覽器。",
+    "effectsError": "已停止錄音，瀏覽器無法關閉以下音訊處理：",
     "preview": "電腦轉寫的文字會顯示在這裡",
     "permissionHint": "首次使用需允許麥克風；點擊開始擷取，再次點擊結束並釋放麥克風。",
     "service": "服務地址",
@@ -310,6 +302,10 @@ const EXTRA: Record<string, Record<string, string>> = {
     "cancelPreparing": "取消準備"
   },
   "ja": {
+    "captureHint": "スマートフォンで録音し、PCで処理・認識します。",
+    "configError": "未処理の音声に対応するため、PC版を更新して再接続してください。",
+    "rateError": "サンプリング周波数は16～384 kHzが必要です。別のブラウザをお試しください。",
+    "effectsError": "次の音声処理を無効にできないため、録音を停止しました：",
     "recording": "スマートフォンで録音中。もう一度タップして終了し、PCに送信します。",
     "busy": "PCが別の録音を処理しています。お待ちください。",
     "noFrames": "音声を取得できずキャンセルしました。タップして再試行し、続く場合は再接続とマイク権限を確認してください。",
@@ -326,6 +322,10 @@ const EXTRA: Record<string, Record<string, string>> = {
     "ready": "準備完了 · タップして録音"
   },
   "ko": {
+    "captureHint": "휴대폰에서 녹음하고 컴퓨터에서 처리하고 인식합니다.",
+    "configError": "원본 오디오를 지원하도록 PC 앱을 업데이트한 후 다시 연결하세요.",
+    "rateError": "샘플링 속도는 16~384 kHz여야 합니다. 다른 브라우저를 사용해 보세요.",
+    "effectsError": "다음 오디오 처리를 끌 수 없어 녹음을 중지했습니다: ",
     "recording": "휴대폰 마이크로 녹음 중입니다. 다시 탭하면 종료하여 PC로 전송합니다.",
     "busy": "컴퓨터가 다른 녹음을 처리 중입니다. 잠시 기다리세요.",
     "noFrames": "휴대폰 오디오가 없어 취소했습니다. 탭하여 재시도하고 계속 실패하면 다시 연결하고 마이크 권한을 확인하세요.",
@@ -360,7 +360,7 @@ export function resolvePhoneLang(raw: string | null | undefined): PhoneLang | nu
 
 /** Derived verbatim from desktop/src/renderer/src/assets/logo.svg. */
 const PRODUCT_LOGO = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 160 160\" fill=\"none\">\n  <rect width=\"160\" height=\"160\" rx=\"36\" fill=\"#FFFFFF\"/>\n  <g fill=\"#0C1754\" transform=\"translate(-3.5 1.25)\">\n    <path d=\"M28.5 67.5 43.5 59V89.5L28.5 98Z\"/>\n    <path d=\"M52.5 52 67.5 43.5V105L52.5 113.5Z\"/>\n    <path d=\"M76 36 91 27.5V130L76 121.5Z\"/>\n    <path d=\"m100 43.5 15 8.5v61.5l-15-8.5Z\"/>\n    <path d=\"m123.5 59 15 8.5V98l-15-8.5Z\"/>\n  </g>\n</svg>";
-const PHONE_STYLE = "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent} [hidden]{display:none!important}\n:root{font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;color:#0c1754;background:#f4f6fb;color-scheme:light}\nbody{margin:0;padding:calc(22px + env(safe-area-inset-top)) 22px calc(20px + env(safe-area-inset-bottom));min-height:100dvh}\nmain{width:100%;max-width:480px;margin:auto}header{display:flex;gap:12px;align-items:center;margin-bottom:24px}.logo{width:52px;height:52px;flex-shrink:0;box-shadow:0 4px 20px #0c17540a;border-radius:13px}.logo svg{width:100%;height:100%}h1{font-size:24px;margin:0;letter-spacing:2px}.tagline{margin:4px 0 0;color:#66708d;font-size:13px;letter-spacing:.2px}\n.connection{display:flex;gap:10px;align-items:center;border:1px solid #e0e5f0;padding:13px 15px;border-radius:16px;background:#fff;margin-bottom:18px}#state{flex:1;line-height:1.5;font-size:13px}#state[data-tone=error]{color:#ad303d}#state[data-tone=recording]{color:#b3293d}button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #8b9bdf;outline-offset:4px}.text-button{background:none;border:0;color:#405698;font-size:13px;padding:9px 5px;white-space:nowrap}.card{border:1px solid #e2e6f0;background:white;border-radius:24px;padding:22px;margin-bottom:18px}h2{font-size:17px;margin:0 0 12px}.help{color:#626d89;font-size:13px;line-height:1.8;margin:0 0 18px}input{min-width:0;width:100%;background:#f6f8fc;border:1px solid #dbe1ed;border-radius:12px;padding:14px;color:#0c1754;font-size:14px;user-select:text}.primary,.secondary{width:100%;padding:13px;border-radius:12px;font-size:14px;font-weight:600;margin-top:12px}.primary{background:#0c1754;color:#fff;border:1px solid #0c1754}.secondary{background:#fff;color:#0c1754;border:1px solid #dce2ef}#scanBox{margin-top:16px}video{width:100%;border-radius:14px;background:#101629}#transcript{min-height:155px;max-height:32dvh;overflow:auto}#partial{margin:0;line-height:1.9;font-size:16px;white-space:pre-wrap;word-break:break-word;user-select:text;color:#263155}#previewHint{color:#9aa2b7;font-size:14px;line-height:1.8;margin:0}#recordPanel{text-align:center;padding:6px 0 14px}#mode{display:inline-block;font-size:12px;padding:8px 12px;border-radius:99px;background:#e8ecf7;color:#50618c;margin-bottom:24px}#talk{width:156px;height:156px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;margin:0 auto;background:#0c1754;border:8px solid #e4e9f7;outline:1px solid #d6dff1;border-radius:50%;color:white;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:background .15s,transform .15s}#talk svg{width:32px;height:32px}#talkLabel{font-size:14px;font-weight:600;line-height:1.4;padding:0 10px}#talk:disabled{background:#9da5be;border-color:#edf0f7;outline-color:#e4e8f1}#talk.rec{background:#b32b47;border-color:#f8e2e8;outline-color:#edbdc9;transform:scale(1.03)}#talk.preparing{background:#586994}#micHint{font-size:12px;color:#7c87a1;line-height:1.8;margin:20px auto 0;max-width:320px}footer{text-align:center;font-size:12px;line-height:1.8;color:#7c87a1;margin-top:8px}.actions{display:flex;justify-content:center;gap:18px}details{margin-top:14px;text-align:left;color:#5e6c8b}summary{cursor:pointer;padding:10px 0;text-align:center;font-size:12px}#serviceDetails .help{margin-bottom:10px}#serviceDetails{padding:0 8px}#serviceUrl{font-size:13px} @media(prefers-reduced-motion:reduce){#talk{transition:none}}";
+const PHONE_STYLE = "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent} [hidden]{display:none!important}\n:root{font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;color:#0c1754;background:#f4f6fb;color-scheme:light}\nbody{margin:0;padding:calc(22px + env(safe-area-inset-top)) 22px calc(20px + env(safe-area-inset-bottom));min-height:100dvh}\nmain{width:100%;max-width:480px;margin:auto}header{display:flex;gap:12px;align-items:center;margin-bottom:24px}.logo{width:52px;height:52px;flex-shrink:0;box-shadow:0 4px 20px #0c17540a;border-radius:13px}.logo svg{width:100%;height:100%}h1{font-size:24px;margin:0;letter-spacing:2px}.tagline{margin:4px 0 0;color:#66708d;font-size:13px;letter-spacing:.2px}\n.connection{display:flex;gap:10px;align-items:center;border:1px solid #e0e5f0;padding:13px 15px;border-radius:16px;background:#fff;margin-bottom:18px}#state{flex:1;line-height:1.5;font-size:13px}#state[data-tone=error]{color:#ad303d}#state[data-tone=recording]{color:#b3293d}button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #8b9bdf;outline-offset:4px}.text-button{background:none;border:0;color:#405698;font-size:13px;padding:9px 5px;white-space:nowrap}.card{border:1px solid #e2e6f0;background:white;border-radius:24px;padding:22px;margin-bottom:18px}h2{font-size:17px;margin:0 0 12px}.help{color:#626d89;font-size:13px;line-height:1.8;margin:0 0 18px}input{min-width:0;width:100%;background:#f6f8fc;border:1px solid #dbe1ed;border-radius:12px;padding:14px;color:#0c1754;font-size:14px;user-select:text}.primary,.secondary{width:100%;padding:13px;border-radius:12px;font-size:14px;font-weight:600;margin-top:12px}.primary{background:#0c1754;color:#fff;border:1px solid #0c1754}.secondary{background:#fff;color:#0c1754;border:1px solid #dce2ef}#scanBox{margin-top:16px}video{width:100%;border-radius:14px;background:#101629}#transcript{min-height:155px;max-height:32dvh;overflow:auto}#partial{margin:0;line-height:1.9;font-size:16px;white-space:pre-wrap;word-break:break-word;user-select:text;color:#263155}#previewHint{color:#9aa2b7;font-size:14px;line-height:1.8;margin:0}#recordPanel{text-align:center;padding:6px 0 14px}#captureHint{display:inline-block;font-size:12px;padding:8px 12px;border-radius:99px;background:#e8ecf7;color:#50618c;margin-bottom:24px}#talk{width:156px;height:156px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;margin:0 auto;background:#0c1754;border:8px solid #e4e9f7;outline:1px solid #d6dff1;border-radius:50%;color:white;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:background .15s,transform .15s}#talk svg{width:32px;height:32px}#talkLabel{font-size:14px;font-weight:600;line-height:1.4;padding:0 10px}#talk:disabled{background:#9da5be;border-color:#edf0f7;outline-color:#e4e8f1}#talk.rec{background:#b32b47;border-color:#f8e2e8;outline-color:#edbdc9;transform:scale(1.03)}#talk.preparing{background:#586994}#micHint{font-size:12px;color:#7c87a1;line-height:1.8;margin:20px auto 0;max-width:320px}footer{text-align:center;font-size:12px;line-height:1.8;color:#7c87a1;margin-top:8px}.actions{display:flex;justify-content:center;gap:18px}details{margin-top:14px;text-align:left;color:#5e6c8b}summary{cursor:pointer;padding:10px 0;text-align:center;font-size:12px}#serviceDetails .help{margin-bottom:10px}#serviceDetails{padding:0 8px}#serviceUrl{font-size:13px} @media(prefers-reduced-motion:reduce){#talk{transition:none}}";
 
 const CAPTURE_WORKLET = PHONE_RESAMPLER_SOURCE + String.raw`class QingshuoCapture extends AudioWorkletProcessor {
   constructor() {
@@ -487,8 +487,7 @@ function render() {
   talk.classList.toggle('preparing', !!pendingPress && (!session || !session.frames));
   talkLabel.textContent = session ? (session.phase === 'recording' ? (session.frames ? L.release : L.cancelPreparing) : L.flush) : pendingPress ? L.cancelPreparing : L.hold;
   talk.setAttribute('aria-label', talkLabel.textContent);
-  const activeConfig = session ? session.config : config;
-  $('mode').textContent = activeConfig ? (activeConfig.quietMode ? L.quiet : L.normal) + ' · ' + (activeConfig.echoCancellation ? L.aecOn : L.aecOff) : L.modeWaiting;
+  $('captureHint').textContent = L.captureHint;
   $('micHint').textContent = L.permissionHint;
   $('previewHint').hidden = !!partialEl.textContent;
 }
@@ -580,18 +579,12 @@ function connect() {
     if (!m || typeof m !== 'object') return;
     if (m.type === 'pong') { pongSeen = true; pongMissed = 0; return; }
     if (m.type === 'config') {
-      if (m.protocol !== 2 || typeof m.quietMode !== 'boolean' || typeof m.echoCancellation !== 'boolean') {
+      if (m.protocol !== 2 || m.capturePolicy !== 'raw-pcm' || m.echoCancellation !== false ||
+          m.noiseSuppression !== false || m.autoGainControl !== false) {
         config = null; cancelCapture(L.configError, true); return;
       }
-      config = { protocol: 2, quietMode: m.quietMode, echoCancellation: m.echoCancellation };
+      config = { protocol: 2 };
       if (LAN) {
-        if (['legacy', 'effects-off', 'optimized'].includes(m.comparisonPreset)) {
-          config.comparisonPreset = m.comparisonPreset;
-          if (typeof m.noiseSuppression === 'boolean') config.noiseSuppression = m.noiseSuppression;
-          if (typeof m.autoGainControl === 'boolean') config.autoGainControl = m.autoGainControl;
-          if (['raw', 'highpass', 'highpass-fixed', 'highpass-gain'].includes(m.processing)) config.processing = m.processing;
-          if (Number.isFinite(m.fixedGainDb) && m.fixedGainDb >= 0 && m.fixedGainDb <= 30) config.fixedGainDb = m.fixedGainDb;
-        }
         config.diagnosisAudio = m.diagnosisAudio === true;
         if (!config.diagnosisAudio) {
           // Revocation is immediate, even while preparing or waiting for acceptance.
@@ -850,24 +843,33 @@ async function startRecording(ev) {
   const press = { startedAt: performance.now(), token: ++pressNumber, diagnosisAudio: LAN && config.diagnosisAudio === true };
   pendingPress = press; permissionPending = true;
   status(L.micPreparing); render();
-  const snapshot = { ...config }, sock = ws;
-  const optimized = LAN && snapshot.comparisonPreset === 'optimized';
-  const requested = { echoCancellation: snapshot.echoCancellation,
-    noiseSuppression: snapshot.noiseSuppression ?? !snapshot.quietMode,
-    ...(typeof snapshot.autoGainControl === 'boolean' ? { autoGainControl: snapshot.autoGainControl } : snapshot.quietMode ? { autoGainControl: false } : {}) };
+  const sock = ws;
+  const requested = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
   let media = null, ctx = null, node = null, source = null, blobUrl = null;
   const valid = () => pendingPress === press && peer && ws === sock && sock.readyState === 1 && !document.hidden;
   try {
     // Unlock audio synchronously inside the click gesture, before any permission await.
-    ctx = new (window.AudioContext || window.webkitAudioContext)({ ...(optimized ? {} : { sampleRate: 16000 }), latencyHint: 'interactive' });
+    ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
     press.ctx = ctx;
-    if (!Number.isInteger(ctx.sampleRate) || ctx.sampleRate < 16000 || ctx.sampleRate > 384000 || (!optimized && ctx.sampleRate !== 16000)) throw new Error('qingshuo-rate');
+    if (!Number.isInteger(ctx.sampleRate) || ctx.sampleRate < 16000 || ctx.sampleRate > 384000) throw new Error('qingshuo-rate');
     if (!ctx.audioWorklet) throw new Error('qingshuo-unsupported');
     const resumed = ctx.resume();
     void resumed.catch(() => {});
-    media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 }, ...(optimized ? {} : { sampleRate: { ideal: 16000 } }), ...requested }, video: false });
+    media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 1 }, ...requested }, video: false });
     press.media = media;
     if (!valid()) { stopTracks(media); return; }
+    // Missing settings mean unknown, not proof that a browser disabled the effect.
+    const trackSettings = media.getAudioTracks()[0].getSettings?.() ?? {};
+    const enabled = Object.keys(requested).filter(name => trackSettings[name] !== undefined && trackSettings[name] !== false);
+    if (enabled.length) {
+      const details = enabled.map(name => {
+        const value = trackSettings[name];
+        const reported = typeof value === 'string' ? JSON.stringify(value.slice(0, 48)) :
+          typeof value === 'boolean' || typeof value === 'number' || value === null ? String(value) : 'invalid';
+        return name + '=' + reported;
+      });
+      status(L.effectsError + details.join(', '), 'error'); return;
+    }
     blobUrl = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: 'text/javascript' }));
     await Promise.all([ctx.audioWorklet.addModule(blobUrl), resumed]);
     if (!valid()) return;
@@ -875,7 +877,7 @@ async function startRecording(ev) {
     node = new AudioWorkletNode(ctx, 'qingshuo-capture-v2', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit' });
     source = ctx.createMediaStreamSource(media);
     const id = nextSessionId; nextSessionId = (nextSessionId + 1) >>> 0 || 1;
-    const s = { id, config: snapshot, pressToken: press.token, socket: sock, stream: media, ctx, node, source, blobUrl, queue: [], phase: 'recording', started: false, accepted: false, flushed: false, frames: 0, samples: 0, firstFrameMs: null, startedAt: press.startedAt, stopRequestedAt: null, drainedAt: null, acceptTimer: null, flushTimer: null, audioTimer: null, diagnostics: new Set(), startMessage: null };
+    const s = { id, pressToken: press.token, socket: sock, stream: media, ctx, node, source, blobUrl, queue: [], phase: 'recording', started: false, accepted: false, flushed: false, frames: 0, samples: 0, firstFrameMs: null, startedAt: press.startedAt, stopRequestedAt: null, drainedAt: null, acceptTimer: null, flushTimer: null, audioTimer: null, diagnostics: new Set(), startMessage: null };
     if (LAN) s.phoneTelemetry = { raw: press.diagnosisAudio, rawSamples: 0, sequence: 0, peak: 0, queue: [] };
     session = s;
     node.port.onmessage = ({ data }) => {
@@ -896,11 +898,8 @@ async function startRecording(ev) {
     node.onprocessorerror = () => { if (session === s) cancelCapture(L.flushFailed, true); };
     for (const track of media.getAudioTracks()) track.onended = () => { if (session === s && s.phase === 'recording') cancelCapture(L.interrupted, true); };
     ctx.onstatechange = () => { if (session === s && s.phase === 'recording' && ctx.state !== 'running') cancelCapture(L.interrupted, true); };
-    s.startMessage = { type: 'start', protocol: 2, id, quietMode: snapshot.quietMode, echoCancellation: snapshot.echoCancellation, requested, sampleRate: 16000, contextSampleRate: ctx.sampleRate, streamReadyMs: Math.max(0, Math.round(performance.now() - press.startedAt)), trackSettings: media.getAudioTracks()[0].getSettings() };
-    if (s.phoneTelemetry) {
-      s.startMessage.diagnosisDevice = diagnosisDevice();
-      for (const key of ['comparisonPreset', 'processing', 'fixedGainDb']) if (snapshot[key] !== undefined) s.startMessage[key] = snapshot[key];
-    }
+    s.startMessage = { type: 'start', protocol: 2, id, capturePolicy: 'raw-pcm', requested, sampleRate: 16000, contextSampleRate: ctx.sampleRate, streamReadyMs: Math.max(0, Math.round(performance.now() - press.startedAt)), trackSettings };
+    if (s.phoneTelemetry) s.startMessage.diagnosisDevice = diagnosisDevice();
     node.connect(ctx.destination); source.connect(node); node.port.postMessage({ type: 'begin', raw: s.phoneTelemetry?.raw === true });
     captureDiagnostic(s, 'graph-connected');
     s.audioTimer = setTimeout(() => { if (session === s && !s.frames) { captureDiagnostic(s, 'no-frames'); cancelCapture(L.noFrames, true); } }, 3000);
@@ -1034,7 +1033,7 @@ ${resources}<title>轻说 · 手机麦克风</title><style>${PHONE_STYLE}</style
 <form id="pairForm"><input id="code" type="text" inputmode="text" maxlength="32" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" pattern="(?:[0-9a-fA-F]{12}|[0-9a-fA-F]{32})" required /><button type="submit" class="primary" data-i18n="codeBtn">${L.codeBtn}</button></form>
 <button type="button" id="scanBtn" class="secondary" data-i18n="scanBtn">${L.scanBtn}</button><div id="scanBox" hidden><video id="video" autoplay muted playsinline></video><button type="button" id="scanCancel" class="secondary" data-i18n="scanCancel">${L.scanCancel}</button></div></section>
 <section id="transcript" class="card" aria-label="Transcript" hidden><p id="previewHint" data-i18n="preview">${L.preview}</p><p id="partial" aria-live="polite"></p></section>
-<section id="recordPanel" hidden><div id="mode">${L.modeWaiting}</div><button type="button" id="talk" disabled aria-label="${L.hold}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg><span id="talkLabel">${L.hold}</span></button><p id="micHint">${L.permissionHint}</p></section>
+<section id="recordPanel" hidden><div id="captureHint">${L.captureHint}</div><button type="button" id="talk" disabled aria-label="${L.hold}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg><span id="talkLabel">${L.hold}</span></button><p id="micHint">${L.permissionHint}</p></section>
 <footer><p data-i18n="footer">${L.footer}</p><div class="actions"><button type="button" id="unpair" class="text-button" hidden data-i18n="unpair">${L.unpair}</button><button type="button" id="install" class="text-button" hidden data-i18n="install">${L.install}</button></div>
 <details id="serviceDetails" hidden><summary data-i18n="service">${L.service}</summary><p class="help" data-i18n="serviceHelp">${L.serviceHelp}</p><form id="serviceForm"><input id="serviceUrl" type="url" inputmode="url" autocomplete="url" aria-label="${L.service}" required /><button type="submit" class="secondary" data-i18n="saveService">${L.saveService}</button></form></details></footer>
 </main><script>

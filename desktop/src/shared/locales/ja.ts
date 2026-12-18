@@ -2,6 +2,10 @@ import { diagnosisLegacyCopy, type LocaleDict } from "./zh-CN";
 
 export const ja: LocaleDict = {
   ...diagnosisLegacyCopy,
+  "diagnosis.adaptiveProcessing": "処理方式：適応型（adaptive）",
+  "diagnosis.adaptivePlayback": "PC の適応処理を再生",
+  "diagnosis.adaptivePlaybackHelp": "録音時の元音声を使用し、PC 上で音声入力の処理結果を再現します。",
+  "diagnosis.historicalPreset": "過去の録音プリセット",
   "diagnosis.streamReplica": "実際の認識音声（処理の再現）",
   "diagnosis.listenTrack": "{{track}}を読み込んで再生",
   "diagnosis.playbackTrack": "{{track}}の再生",
@@ -67,11 +71,8 @@ export const ja: LocaleDict = {
   "nav.settings": "設定",
 
   "home.title": "{{key}} を押しながら話す",
-  "home.quietModeSaveError": "小声の設定を保存できませんでした。もう一度お試しください。",
-  "home.quietMode": "小声",
-  "home.quietModeHint": "小声やささやき声に対応。録音終了後にテキストをまとめて入力します。",
-  "home.quietModeOn": "オン",
-  "home.quietModeOff": "オフ",
+  "home.polishModeOn": "オン",
+  "home.polishModeOff": "オフ",
   "home.polishMode": "スマート推敲",
   "home.polishModeHint": "認識後に話し言葉や句読点を整えます。オフでも基本的なテキスト整形は行われます。",
   "home.polishModeSaveError": "スマート推敲の設定を保存できませんでした。もう一度お試しください。",

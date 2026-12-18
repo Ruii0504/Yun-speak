@@ -112,7 +112,7 @@ describe("ASR provider and Seed configuration", () => {
 
 
 describe("desktop quiet processing patch boundary", () => {
-  it.each(["raw", "gain", "highpass", "highpass-gain", "highpass-fixed"] as const)("accepts existing quietProcessing mode %s", quietProcessing => {
+  it.each(["raw", "gain", "highpass", "highpass-gain", "highpass-fixed", "adaptive"] as const)("accepts existing quietProcessing mode %s", quietProcessing => {
     expect(() => validateAsrSettingsPatch({ quietProcessing })).not.toThrow();
   });
   it("accepts omitted or undefined quietProcessing", () => {

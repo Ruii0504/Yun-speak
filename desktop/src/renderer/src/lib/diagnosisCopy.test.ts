@@ -35,7 +35,7 @@ const providers = ["seed-asr", "doubao", "openai", "chatgpt", "local"] as const;
 describe("new diagnosis track copy", () => {
   it.each(languages)("has explicit %s entries for both new modes, their actions, notices and every gain basis", language => {
     const keys = Object.keys(zhCN).filter(key => key.startsWith("diagnosis.") && !key.startsWith("diagnosis.legacy.")) as LocaleKey[];
-    expect(keys).toHaveLength(18);
+    expect(keys).toHaveLength(22);
     for (const key of keys) {
       expect(Object.hasOwn(dictionaries[language], key)).toBe(true);
       expect(dictionaries[language][key].trim()).not.toBe("");
@@ -84,11 +84,11 @@ describe("diagnosis gain bases (labels only)", () => {
   });
 
   it.each(providers)("distinguishes %s streaming end-state and buffered utterance snapshots", provider => {
-    for (const [processing, suffix] of [["gain", "Input"], ["highpass-gain", "Highpass"]] as const) {
-      const key = ("diagnosis.gain." + (streamsQuietAudio(provider) ? "final" : "utterance") + suffix) as LocaleKey;
+    for (const [processing, suffix] of [["gain", "Input"], ["highpass-gain", "Highpass"], ["adaptive", "Highpass"]] as const) {
+      const key = ("diagnosis.gain." + (processing === "adaptive" || streamsQuietAudio(provider) ? "final" : "utterance") + suffix) as LocaleKey;
       const copy = diagnosisTrackCopy(t, "stream-replica", { ...captured, provider, processing });
       expect(copy.gainLabel).toBe(t(key));
-      if (!streamsQuietAudio(provider)) expect(copy.gainLabel).not.toContain("Final-state");
+      if (!streamsQuietAudio(provider) && processing !== "adaptive") expect(copy.gainLabel).not.toContain("Final-state");
     }
   });
 

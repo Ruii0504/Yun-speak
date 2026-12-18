@@ -15,8 +15,7 @@ vi.mock("node:fs/promises", async importOriginal => {
   return { ...actual, rename: vi.fn(actual.rename), writeFile: vi.fn(actual.writeFile), open: vi.fn(actual.open) };
 });
 
-// 本文件走真实磁盘 IO（mkdtemp / 写 WAV / 递归删除），最重的用例在本机单独跑约 1.4s，
-// 整套 50+ 个 worker 并发时会被挤到超过默认 5s。只放开时间上限，断言与业务代码不动。
+// 本文件走真实磁盘 IO（mkdtemp / 写 WAV / 递归删除），并发时可能超过默认 5 秒。
 vi.setConfig({ testTimeout: 30_000 });
 
 let workspace: string;
@@ -89,7 +88,7 @@ describe("local recognition diagnostics", () => {
     const originals = frames.map(frame => frame.slice());
     const record = await diagnostics.saveCapture({ ...input(frames), source });
     expect(record).toMatchObject({ schemaVersion: 1, source, sampleCount: 6, durationMs: 6 / 16,
-      sampleRate: 16000, bitsPerSample: 16, channels: 1, settings, transcripts: {}, expectedText: "" });
+      sampleRate: 16000, bitsPerSample: 16, channels: 1, settings: source === "desktop" ? { ...settings, processing: "adaptive" } : settings, transcripts: {}, expectedText: "" });
     expect(record.createdAt).toBe(new Date(record.createdAt).toISOString());
     for (const mode of MODES) {
       const audio = await diagnostics.readWav(record.id, mode);
@@ -331,20 +330,22 @@ describe("local recognition diagnostics", () => {
     expect(await diagnostics.list()).toEqual([]);
   });
 
-  it("retains the newest ten records, sorted newest first, and deletes their complete directories", async () => {
+  // 连续落盘 41 份记录，每次都重查已有记录并执行保留策略；Windows 上即使只有两个 worker 也可能超过 30 秒。
+  it("retains the newest forty records, sorted newest first, and deletes the forty-first oldest directory", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const records: DiagnosisRecord[] = [];
-    for (let i = 0; i < 11; i++) {
+    for (let i = 0; i < 41; i++) {
       vi.setSystemTime(new Date(2026, 10, 9, 12, 0, i));
       records.push(await diagnostics.saveCapture(input()));
     }
     const listed = await diagnostics.list();
+    expect(listed).toHaveLength(LIMITS.maxRecords);
     expect(listed.map(record => record.id)).toEqual(records.slice(1).reverse().map(record => record.id));
     await expect(fs.stat(join(root, records[0]!.id))).rejects.toMatchObject({ code: "ENOENT" });
-    await diagnostics.remove(records[10]!.id);
-    expect(await diagnostics.list()).toHaveLength(9);
-    await expect(fs.stat(join(root, records[10]!.id))).rejects.toMatchObject({ code: "ENOENT" });
-  });
+    await diagnostics.remove(records[40]!.id);
+    expect(await diagnostics.list()).toHaveLength(LIMITS.maxRecords - 1);
+    await expect(fs.stat(join(root, records[40]!.id))).rejects.toMatchObject({ code: "ENOENT" });
+  }, 120_000);
 
   it("expires at exactly seven days during reads/list and survives factory restart", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -409,11 +410,11 @@ describe("local recognition diagnostics", () => {
     await release();
   });
 
-  it("accepts exactly 120 seconds and evicts oldest complete records at the 50 MiB disk budget", async () => {
+  it("accepts exactly 120 seconds and evicts oldest complete records at the 100 MiB disk budget", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const records: DiagnosisRecord[] = [];
     const audio = new Int16Array(LIMITS.maxSamples);
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 10; i++) {
       vi.setSystemTime(new Date(2026, 10, 9, 12, i));
       records.push(await diagnostics.saveCapture(input([audio])));
     }
@@ -448,12 +449,12 @@ describe("strict character error rate", () => {
 
 
 describe("optional desktop production-replica WAV", () => {
-  it.each(["highpass-gain", "highpass-fixed", "raw"] as const)("retains three controls and saves sample-exact live %s PCM", async processing => {
+  it("records adaptive as the desktop live processor and preserves legacy tracks", async () => {
     const pcm = tone(2137), original = pcm.slice();
     const frames = [pcm.subarray(0, 17), pcm.subarray(17, 999), pcm.subarray(999)];
     const record = await diagnostics.saveCapture({ ...input(frames), source: "desktop",
-      settings: { ...settings, provider: "seed-asr", processing } });
-    const processor = new QuietAudioProcessor(processing, 16);
+      settings: { ...settings, provider: "seed-asr", processing: "adaptive" } });
+    const processor = new QuietAudioProcessor("adaptive");
     const live = [...frames.flatMap(frame => processor.push(frame)), ...processor.finish()];
     const wav = await diagnostics.readWav(record.id, "stream-replica");
     expect(Array.from({ length: pcm.length }, (_, i) => wav.readInt16LE(44 + i * 2))).toEqual(live.flatMap(frame => Array.from(frame)));
@@ -462,7 +463,8 @@ describe("optional desktop production-replica WAV", () => {
     for (const mode of MODES) expect(await diagnostics.readWav(record.id, mode)).toBeInstanceOf(Buffer);
     expect(await createRecognitionDiagnostics(root).get(record.id)).toEqual(record);
     expect(record.totalBytes).toBe(await diskBytes(record));
-    if (processing === "highpass-fixed") expect(record.settings.fixedGainDb).toBe(16);
+    expect(record.settings.processing).toBe("adaptive");
+    expect(record.settings).not.toHaveProperty("fixedGainDb");
   });
   it("reproduces the buffered production path and quiet-off raw without fabricating adaptive audio", async () => {
     for (const quietMode of [false, true]) {
@@ -470,7 +472,7 @@ describe("optional desktop production-replica WAV", () => {
       const record = await diagnostics.saveCapture({ ...input([pcm]), source: "desktop",
         settings: { ...settings, quietMode, provider: "openai" } });
       const wav = await diagnostics.readWav(record.id, "stream-replica");
-      const expected = renderQuietAudio([pcm], quietMode ? "highpass-gain" : "raw", false);
+      const expected = renderQuietAudio([pcm], "adaptive", true);
       expect(Array.from({ length: pcm.length }, (_, i) => wav.readInt16LE(44 + i * 2))).toEqual(expected.frames.flatMap(frame => Array.from(frame)));
     }
   });
@@ -496,7 +498,7 @@ describe("optional desktop production-replica WAV", () => {
 
 
 describe("desktop adaptive streaming comparison", () => {
-  it("preserves PCM and tail independently of the selected fixed live processing", async () => {
+  it("preserves PCM and tail independently of the selected legacy comparison settings", async () => {
     const pcm = tone(2137), original = pcm.slice();
     const frames = [pcm.subarray(0, 17), pcm.subarray(17, 999), pcm.subarray(999)];
     const record = await diagnostics.saveCapture({ ...input(frames), source: "desktop",
@@ -508,7 +510,8 @@ describe("desktop adaptive streaming comparison", () => {
     expect(Array.from({ length: pcm.length }, (_, i) => buffer.readInt16LE(44 + i * 2))).toEqual(expected);
     const output = measure(buffer, 0), raw = record.levels.raw;
     expect(record.levels["highpass-gain-streaming"]).toEqual({ ...output, gainDb: 20 * Math.log10(output.rms / raw.rms) });
-    expect(record.settings.fixedGainDb).toBe(8);
+    expect(record.settings.processing).toBe("adaptive");
+    expect(record.settings).not.toHaveProperty("fixedGainDb");
     expect(pcm).toEqual(original);
     for (const mode of MODES) {
       const expected = enhanceQuietAudio(frames, mode);

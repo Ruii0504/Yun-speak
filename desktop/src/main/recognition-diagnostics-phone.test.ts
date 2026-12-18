@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createRecognitionDiagnostics } from "./recognition-diagnostics";
+import { renderQuietAudio } from "./quiet-audio";
 import { DIAGNOSIS_LIMITS as LIMITS, DIAGNOSIS_PHONE_STAGES as STAGES } from "../shared/recognition-diagnostics";
 import type { DiagnosisCaptureInput } from "../shared/recognition-diagnostics";
 
@@ -85,6 +86,28 @@ describe("S1 phone diagnosis storage", () => {
     expect(record.totalBytes).toBe(await sizeOf(dir));
   });
 
+  it("reopens adaptive Stage 4 from raw Stage 3 and stores the exact explicit ASR input once", async () => {
+    const input = capture(true);
+    input.settings.processing = "adaptive"; input.settings.provider = "openai";
+    input.frames = [new Int16Array(4800), tone(1000, 16000, 11237, 100)];
+    const replica = renderQuietAudio(input.frames, "adaptive", true);
+    input.phone = { postQuietFrames: replica.frames, postQuietGainDb: replica.gainDb };
+    const { id } = await store.saveCapture(input);
+    const reopened = createRecognitionDiagnostics(root);
+    expect((await reopened.get(id)).settings).toEqual(input.settings);
+    const raw = await reopened.readPhoneStage(id, "stage3");
+    expect(await reopened.readPhoneStage(id, "stage2")).toEqual(raw);
+    const stage4 = await reopened.readPhoneStage(id, "stage4");
+    const expected = renderQuietAudio([pcm(raw)], "adaptive", true);
+    expect(Array.from(pcm(stage4))).toEqual(expected.frames.flatMap(frame => Array.from(frame)));
+    expect(stage4.equals(raw)).toBe(false);
+    await reopened.savePhoneAsrInput(id, [pcm(stage4)], "post-quiet");
+    expect(await reopened.readPhoneStage(id, "stage5")).toEqual(stage4);
+    await reopened.exportRecord(id, workspace);
+    const [output] = await exportsIn();
+    expect((await readJSON(join(workspace, output!, "metadata.json"))).settings).toEqual(input.settings);
+  });
+
   it.each(["legacy", "effects-off", "optimized"] as const)("preserves non-quiet %s in reopened and exported evidence", async comparisonPreset => {
     const input = capture();
     // Stale non-quiet metadata may describe the configured filter instead of the applied DSP.
@@ -109,7 +132,8 @@ describe("S1 phone diagnosis storage", () => {
     const reopened = createRecognitionDiagnostics(root);
     expect((await reopened.get(phone.id)).settings).toMatchObject({ comparisonPreset: "optimized", fixedGainDb: 7.5 });
     expect((await reopened.get(desktop.id)).settings).not.toHaveProperty("comparisonPreset");
-    expect((await reopened.get(desktop.id)).settings.fixedGainDb).toBe(7.5);
+    expect((await reopened.get(desktop.id)).settings.processing).toBe("adaptive");
+    expect((await reopened.get(desktop.id)).settings).not.toHaveProperty("fixedGainDb");
     expect((await reopened.get(invalid.id)).settings).not.toHaveProperty("fixedGainDb");
   });
 
@@ -298,29 +322,27 @@ describe("S1 phone diagnosis storage", () => {
     expect(await exportsIn()).toEqual(outputs);
   });
 
-  it("counts physical stage bytes at the retention cap and does not commit stage 5 if all victims are held", async () => {
+  it("counts physical stage bytes at the 100 MiB retention cap and does not commit stage 5 if all victims are held", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    const audio = new Int16Array(LIMITS.maxSamples);
+    const audio = new Int16Array(1_900_000);
     const ids: string[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 9; i++) {
       vi.setSystemTime(new Date(2026, 10, 20, 12, i));
-      const last = i === 3;
-      const record = await store.saveCapture({ ...capture(last), frames: [audio],
-        ...(last ? { phone: { postQuietFrames: [audio] } } : {}) });
+      const record = await store.saveCapture({ ...capture(false), frames: [audio] });
       ids.push(record.id);
     }
-    expect(await store.list()).toHaveLength(4);
+    expect(await store.list()).toHaveLength(9);
     const holds = await Promise.all(ids.map(id => store.holdRecord(id)));
     try {
-      await expect(store.savePhoneAsrInput(ids[3]!, [audio], "raw")).rejects.toMatchObject({ code: "CORRUPT_RECORD" });
-      expect(await generationCount(ids[3]!)).toBe(0);
-      expect((await store.get(ids[3]!)).phone!.stages.stage5).toBeUndefined();
+      await expect(store.savePhoneAsrInput(ids[8]!, [audio], "raw")).rejects.toMatchObject({ code: "CORRUPT_RECORD" });
+      expect(await generationCount(ids[8]!)).toBe(0);
+      expect((await store.get(ids[8]!)).phone!.stages.stage5).toBeUndefined();
       await holds[0]!();
-      await store.savePhoneAsrInput(ids[3]!, [audio], "raw");
+      await store.savePhoneAsrInput(ids[8]!, [audio], "raw");
       const remaining = await store.list();
       expect(remaining.map(record => record.id)).toEqual(ids.slice(1).reverse());
       expect(remaining.reduce((sum, record) => sum + record.totalBytes, 0)).toBeLessThanOrEqual(LIMITS.maxTotalBytes);
-      expect(remaining[0]!.totalBytes).toBe(await sizeOf(join(root, ids[3]!)));
+      expect(remaining[0]!.totalBytes).toBe(await sizeOf(join(root, ids[8]!)));
     } finally { await Promise.all(holds.map(release => release())); }
   }, 30_000);
 });

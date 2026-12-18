@@ -5,14 +5,14 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const ts = require(path.join(root, 'voice/desktop/node_modules/typescript/lib/typescript.js'));
-const source = fs.readFileSync(path.join(root, 'voice/relay/src/phone.ts'), 'utf8');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const ts = require(path.join(root, 'desktop/node_modules/typescript/lib/typescript.js'));
+const source = fs.readFileSync(path.join(root, 'relay/src/phone.ts'), 'utf8');
 const result = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }, reportDiagnostics: true });
 assert.equal(result.diagnostics.length, 0);
 const module = { exports: {} };
 const resampler = { exports: {} };
-const resamplerSource = fs.readFileSync(path.join(root, 'voice/relay/src/phone-resampler.ts'), 'utf8');
+const resamplerSource = fs.readFileSync(path.join(root, 'relay/src/phone-resampler.ts'), 'utf8');
 vm.runInNewContext(ts.transpileModule(resamplerSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, resampler);
 vm.runInNewContext(result.outputText, { ...module, require(id) {
   assert.equal(id, './phone-resampler'); return resampler.exports;
@@ -173,11 +173,14 @@ check('invalid frame order, oversized frames, and network backpressure cancel in
 check('click lifecycle and strict capture configuration remain present', () => {
   assert(!source.includes('createScriptProcessor')); assert(!source.includes('Math.floor(i * ratio)'));
   assert(script.includes('pendingPress === press')); assert(script.includes('if (!valid()) return;'));
-  assert(script.includes('ctx.sampleRate !== 16000'));
-  assert(script.includes('noiseSuppression: snapshot.noiseSuppression ?? !snapshot.quietMode'));
-  assert(script.includes("snapshot.quietMode ? { autoGainControl: false } : {}"));
-  assert(script.includes('quietMode: snapshot.quietMode, echoCancellation: snapshot.echoCancellation, requested'));
-  assert(script.includes('optimized ? {} : { sampleRate: { ideal: 16000 } }'));
+  assert(script.includes('ctx.sampleRate < 16000 || ctx.sampleRate > 384000'));
+  assert(!script.includes('ctx.sampleRate !== 16000'));
+  assert(script.includes("m.capturePolicy !== 'raw-pcm'"));
+  assert(script.includes('const requested = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }'));
+  assert(script.includes('channelCount: { ideal: 1 }, ...requested'));
+  assert(script.includes("capturePolicy: 'raw-pcm', requested, sampleRate: 16000, contextSampleRate: ctx.sampleRate"));
+  assert(script.includes('trackSettings[name] !== undefined && trackSettings[name] !== false'));
+  assert(!/quietMode|comparisonPreset|fixedGainDb|sampleRate: \{ ideal: 16000/.test(script));
   assert(script.includes("s.flushTimer = setTimeout")); assert(script.includes('}, 2000)'));
   assert(script.includes("{ type: 'cancel', id: s.id }"));
   assert(script.includes("talk.addEventListener('click', toggleRecording)"));

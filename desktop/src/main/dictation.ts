@@ -6,7 +6,7 @@ import { app, BrowserWindow, clipboard, globalShortcut } from "electron";
 import { blockEscape, unblockEscape } from "./escblock";
 import log from "electron-log/main.js";
 import type { DictationTiming } from "../shared/dictation-timing";
-import type { CaptureDiagnostics, HistoryItem, PhoneCaptureSettings, RecordState, StatusPayload } from "../shared/types";
+import type { CaptureDiagnostics, HistoryItem, RecordState, StatusPayload } from "../shared/types";
 import { foregroundPid, foregroundWindowKey, hasPasteTarget, isTerminalForeground } from "./activeapp";
 import {
   pcmToWav,
@@ -26,9 +26,7 @@ import { copySelection, pasteText } from "./paste";
 import { deformatForTerminal, polishText, preconnectPolish, rewriteSelection, usesLlmPolish } from "./polish";
 import {
   AudioLevelMeter, hasTranscript, quietFailure, quietWaitBudgetMs, QuietRecognitionError,
-  renderQuietAudio, resolvePhoneQuietProfile, startQuietSession, streamsQuietAudio,
-  DEFAULT_DESKTOP_QUIET_PROCESSING, DESKTOP_QUIET_FIXED_GAIN_DB,
-  type PhoneQuietProfile, type QuietProcessing, type QuietProcessingMode,
+  renderQuietAudio, startQuietSession, DEFAULT_DESKTOP_QUIET_PROCESSING,
 } from "./quiet-audio";
 import { withModelDeadline } from "./model-transport";
 import { addHistory, addHistoryWithStats, addStats, getHistory, getSettings, setSettings, updateHistoryItem } from "./store";
@@ -43,14 +41,11 @@ const HOLD_GLUE_WINDOW_MS = 15000;
 const RETRY_WINDOW_MS = 60000;
 const RETRY_MAX_SAMPLES = 25 * 1024 * 1024; // 50 MiB PCM16; count samples, not variable-size packets.
 let nextCaptureToken = 0;
-function legacyPhoneProcessing(mode?: QuietProcessingMode): QuietProcessing {
-  return !mode || mode === "highpass-fixed" ? "highpass-gain" : mode;
+// Only the capture transport differs. Rebuild the same effective settings for every raw-PCM attempt.
+function productionSettings() {
+  return { ...getSettings(), quietMode: true, quietProcessing: DEFAULT_DESKTOP_QUIET_PROCESSING,
+    quietFallbackProcessing: DEFAULT_DESKTOP_QUIET_PROCESSING };
 }
-function captureProcessing(mode: QuietProcessingMode | undefined, remote: boolean): QuietProcessingMode {
-  return remote ? legacyPhoneProcessing(mode) : mode ?? DEFAULT_DESKTOP_QUIET_PROCESSING;
-}
-// Failed WAVs stay raw; preserve the phone DSP selection alongside them for later retries.
-type FailedHistoryItem = HistoryItem & { phoneQuietProfile?: PhoneQuietProfile };
 // 失败会话的音频同时落盘（仅本机），从历史页可随时重试；滚动保留最近 20 段，额外受 7 天 / 50MB 上限约束
 const FAILED_AUDIO_MAX = 20;
 const FAILED_AUDIO_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -233,7 +228,7 @@ export class Dictation {
    * 排队期间麦克风已开，到达的帧暂存 pendingFrames，上一句收尾后立即开新会话补喂；
    * 若排队期间就松手（released），新会话建立后直接收尾转写
    */
-  private pendingStart: { remote: boolean; quietMode: boolean; captureToken: number; released: boolean; releasedAt: number; releasedMono?: number; processing: QuietProcessingMode; fallbackProcessing: QuietProcessingMode; phoneQuietProfile?: PhoneQuietProfile; at: number; targetWindow: string | null } | null = null;
+  private pendingStart: { remote: boolean; captureToken: number; released: boolean; releasedAt: number; releasedMono?: number; at: number; targetWindow: string | null } | null = null;
   private pendingFrames: Int16Array[] = [];
   private queuedDrain: Promise<void> | null = null;
   private startedAt = 0;
@@ -252,10 +247,6 @@ export class Dictation {
   /** hold 模式上一次落字的前台窗口标识：切窗后新位置应顶格，不补句间空格 */
   private lastHoldPasteWin: string | null = null;
   private levels = new AudioLevelMeter();
-  private quietMode = false;
-  private quietProcessing: QuietProcessingMode = DEFAULT_DESKTOP_QUIET_PROCESSING;
-  private phoneQuietProfile?: PhoneQuietProfile;
-  private quietFallbackProcessing: QuietProcessingMode = "raw";
   private releasedAt = 0;
   private stoppedMono: number | null = null;
   private timing: Partial<DictationTiming> = {};
@@ -264,10 +255,8 @@ export class Dictation {
     return {
       source: this.retryingAudio ? "retry" : this.remoteSource ? "phone" : "desktop",
       provider: this.activeProvider,
-      quietMode: this.quietMode,
-      processing: this.quietMode ? this.phoneQuietProfile?.processing ?? this.quietProcessing : "raw",
-      mode: this.activeProvider === "seed-asr" || this.activeProvider === "doubao"
-        || (this.activeProvider === "openai" && !this.quietMode) ? "streaming" : "buffered",
+      quietMode: true,
+      processing: DEFAULT_DESKTOP_QUIET_PROCESSING, mode: "streaming",
       recognitionMs: 0,
       ...this.timing,
       totalAfterStopMs: this.stoppedMono === null ? 0 : Math.max(0, Math.round(performance.now() - this.stoppedMono)),
@@ -292,15 +281,12 @@ export class Dictation {
   private activeProvider = "";
   private failureSecrets: string[] = [];
   private retryingAudio = false;
-  private recent: { id: string; frames: Int16Array[]; expiresAt: number; phoneQuietProfile?: PhoneQuietProfile } | null = null;
+  private recent: { id: string; frames: Int16Array[]; expiresAt: number } | null = null;
   private recentTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFailed: {
     frames: Int16Array[];
     durationMs: number;
-    maxPeak: number;
-    quietMode: boolean;
-    processing: QuietProcessingMode;
-    phoneQuietProfile?: PhoneQuietProfile;
+    remote: boolean;
     at: number;
     historyId?: string;
   } | null = null;
@@ -328,7 +314,7 @@ export class Dictation {
         undefined,
       rewrite: this.rewriting || undefined,
       hotkeyHold: settings.hotkeyHold,
-      quietMode: this.quietMode,
+      quietMode: true,
       retryableRecording: this.recent ? { id: this.recent.id, expiresAt: this.recent.expiresAt } : undefined,
     };
   }
@@ -347,12 +333,10 @@ export class Dictation {
   }
 
   /** Phone recordings share the same capture diagnostics and complete-audio checks as the desktop mic. */
-  remoteCaptureStarted(value: Omit<CaptureDiagnostics, "captureToken" | "samples" | "frames">, optimizedPhone = this.phoneQuietProfile?.comparisonPreset === "optimized"): void {
+  remoteCaptureStarted(value: Omit<CaptureDiagnostics, "captureToken" | "samples" | "frames">): void {
     if (!this.remoteSource || !this.busy) return;
     // The phone protocol already validates that its Worklet sends 16 kHz PCM.
-    // Only optimized LAN captures allow non-16 kHz pre-resample AudioContext telemetry.
-    this.recordCaptureMetadata({ ...value, kind: "start", captureToken: this.captureToken },
-      optimizedPhone);
+    this.recordCaptureMetadata({ ...value, kind: "start", captureToken: this.captureToken }, true);
   }
   remoteCapturePcm(frame: Int16Array, sequence: number): void {
     if (this.remoteSource && this.busy && !this.finalizing) this.capturePcm(frame, this.captureToken, sequence);
@@ -487,7 +471,7 @@ export class Dictation {
     this.deps.broadcast(this.status());
     if (state === "error") {
       // 可重试的失败多给些时间让用户读完提示并按键重试
-      const linger = this.lastFailed ? (this.quietMode ? RETRY_WINDOW_MS : 15000) : 5000;
+      const linger = this.lastFailed ? RETRY_WINDOW_MS : 5000;
       setTimeout(() => {
         if (this.state === "error") {
           this.partial = "";
@@ -526,7 +510,7 @@ export class Dictation {
   }
 
   private setPartial(text: string): void {
-    if (text && !this.levels.hasSignal(this.quietMode)) return;
+    // Both sources have already passed the adaptive upload gate.
     this.partial = text;
     this.deps.broadcast(this.status());
   }
@@ -584,10 +568,10 @@ export class Dictation {
   }
 
   /** remote=true 时不开本机麦克风；接收端快照只用于本次手机录音。 */
-  async start(remote = false, phoneCapture?: Readonly<PhoneCaptureSettings>): Promise<void> {
+  async start(remote = false): Promise<void> {
     if (this.diagnosisRecognizing || (this.diagnosisCapture && this.closingSession)) return;
     if (this.busy) {
-      this.queueStart(remote, phoneCapture);
+      this.queueStart(remote);
       return;
     }
     // Phone start always captures new audio and must initialize before its metadata arrives.
@@ -623,26 +607,15 @@ export class Dictation {
     // 排队接续的会话：录音时长从按下那一刻起算，否则排队期间已松手的短句会被 minRecordMs 判为误触
     this.startedAt = queued?.at ?? Date.now();
     this.levels = new AudioLevelMeter();
-    const settings = { ...getSettings(), quietMode: queued?.quietMode ?? getSettings().quietMode };
-    this.quietMode = settings.quietMode;
+    const settings = productionSettings();
     this.activeProvider = settings.asrProvider;
-    this.quietProcessing = queued?.processing ?? captureProcessing(settings.quietProcessing, remote);
-    this.quietFallbackProcessing = queued?.fallbackProcessing ?? settings.quietFallbackProcessing ?? "raw";
-    this.phoneQuietProfile = queued ? queued.phoneQuietProfile : remote
-      ? resolvePhoneQuietProfile(phoneCapture ?? settings.phoneCapture, legacyPhoneProcessing(this.quietProcessing)) : undefined;
-    settings.quietProcessing = this.quietProcessing; settings.quietFallbackProcessing = this.quietFallbackProcessing;
     if (this.diagnosisArmed) {
       this.diagnosisArmed = false;
       this.diagnosisRawOptIn = false;
       this.deps.onDiagnosisConsentChanged?.();
-      const profile = this.phoneQuietProfile;
-      const activeProfile = settings.quietMode ? profile : undefined;
       this.diagnosisCapture = { cancelled: false, settings: {
-        quietMode: settings.quietMode, echoCancellation: settings.quietEchoCancellation !== false,
-        processing: activeProfile?.processing ?? (remote && !settings.quietMode ? "raw" : this.quietProcessing),
-        ...(profile ? { comparisonPreset: profile.comparisonPreset } : {}),
-        ...(activeProfile?.fixedGainDb !== undefined ? { fixedGainDb: activeProfile.fixedGainDb }
-          : !remote && settings.quietMode && this.quietProcessing === "highpass-fixed" ? { fixedGainDb: settings.quietFixedGainDb ?? DESKTOP_QUIET_FIXED_GAIN_DB } : {}),
+        quietMode: true, echoCancellation: !remote && settings.quietEchoCancellation !== false,
+        processing: settings.quietProcessing,
         provider: settings.asrProvider, model: recognitionModel(settings),
       } };
       this.diagnosisTimer = setTimeout(() => { this.cancel(); this.deps.showToast("诊断采集已取消", "单次诊断最多录制 120 秒，请分段采集。"); }, 120_000);
@@ -670,7 +643,7 @@ export class Dictation {
         this.muted = true;
         muteForRecording();
       }
-      const opening = this.diagnosisCapture ? Promise.resolve<DoubaoSession>({ pushPcm() {}, cancel() {}, async finish() { return ""; } }) : this.createSession(settings, (text) => this.setPartial(text), true, this.phoneQuietProfile);
+      const opening = this.diagnosisCapture ? Promise.resolve<DoubaoSession>({ pushPcm() {}, cancel() {}, async finish() { return ""; } }) : this.createSession(settings, (text) => this.setPartial(text), true);
       opening.catch(() => undefined); // 录音就绪前失败时避免 unhandledrejection
 
       // 麦克风先开、连接后建：握手期的话音先缓冲，连上补发
@@ -679,7 +652,7 @@ export class Dictation {
         log.info(
           `dictation start: recorder:start (win=${recorder ? (recorder.isDestroyed() ? "destroyed" : recorder.webContents.isLoading() ? "loading" : "ready") : "none"})`,
         );
-        recorder?.webContents.send("recorder:start", { deviceId: settings.micDeviceId, quietMode: this.quietMode, captureToken: this.captureToken, pressedAt: this.startedAt, echoCancellation: settings.quietEchoCancellation });
+        recorder?.webContents.send("recorder:start", { deviceId: settings.micDeviceId, quietMode: true, captureToken: this.captureToken, pressedAt: this.startedAt, echoCancellation: settings.quietEchoCancellation });
       }
       this.report("recording");
 
@@ -724,24 +697,20 @@ export class Dictation {
    * 录音中/连接中重复按下属 key repeat，忽略；转写/落字期间允许排队。
    * 改写键不排队：改写要在按下瞬间抓选区，延后再抓已不是用户当时的意图，改为明确提示稍候。
    */
-  private queueStart(remote: boolean, phoneCapture?: Readonly<PhoneCaptureSettings>): void {
+  private queueStart(remote: boolean): void {
     if (this.pendingStart) {
       log.info("dictation start: queue already occupied, press ignored");
       return;
     }
     if (!this.finalizing) return;
     this.forgetRecordings();
-    const settings = getSettings();
-    const processing = captureProcessing(settings.quietProcessing, remote);
     this.pendingStart = {
-      remote, quietMode: settings.quietMode, captureToken: ++nextCaptureToken, released: false, releasedAt: 0,
-      processing, fallbackProcessing: settings.quietFallbackProcessing ?? "raw",
-      phoneQuietProfile: remote ? resolvePhoneQuietProfile(phoneCapture ?? settings.phoneCapture, legacyPhoneProcessing(processing)) : undefined,
+      remote, captureToken: ++nextCaptureToken, released: false, releasedAt: 0,
       at: Date.now(), targetWindow: foregroundWindowKey(),
     };
     this.pendingFrames = [];
     log.info("dictation start: previous session still finalizing, queued");
-    if (!remote) this.deps.recorder()?.webContents.send("recorder:start", { deviceId: getSettings().micDeviceId, quietMode: this.pendingStart.quietMode, captureToken: this.pendingStart.captureToken, pressedAt: this.pendingStart.at, echoCancellation: getSettings().quietEchoCancellation });
+    if (!remote) this.deps.recorder()?.webContents.send("recorder:start", { deviceId: getSettings().micDeviceId, quietMode: true, captureToken: this.pendingStart.captureToken, pressedAt: this.pendingStart.at, echoCancellation: getSettings().quietEchoCancellation });
   }
 
   /** 收尾结束后若有排队的按住：立刻开新会话（出错态不接续，让用户看到错误） */
@@ -763,24 +732,27 @@ export class Dictation {
     settings: ReturnType<typeof getSettings>,
     onPartial?: (text: string) => void,
     autoRetry = true,
-    phoneQuietProfile?: PhoneQuietProfile,
   ): Promise<DoubaoSession> {
     this.failureSecrets = asrErrorSecrets(settings);
-    if (settings.quietMode) {
-      const allowRecovery = autoRetry && settings.asrProvider === "openai";
-      return Promise.resolve(startQuietSession(partial => this.createBaseSession(settings, partial), stats => log.info("quiet audio enhanced", stats), {
-        streaming: streamsQuietAudio(settings.asrProvider),
-        onPartial,
-        autoRetry: allowRecovery,
-        audioPaced: settings.asrProvider === "seed-asr",
-        deadlineAt: () => this.deadlineAt || Date.now() + 30_000,
-        primary: phoneQuietProfile?.processing ?? settings.quietProcessing ?? DEFAULT_DESKTOP_QUIET_PROCESSING,
-        fixedGainDb: phoneQuietProfile ? phoneQuietProfile.fixedGainDb : settings.quietFixedGainDb ?? DESKTOP_QUIET_FIXED_GAIN_DB,
-        fallback: settings.quietFallbackProcessing ?? "raw",
-        onAttempt: stats => { log.info("quiet recognition attempt", stats); if (stats.attempt === 1 && allowRecovery && ["empty", "network", "timeout"].includes(stats.outcome)) this.report("transcribing", t("quiet.recovering")); },
-      }));
-    }
-    return this.createBaseSession(settings, onPartial);
+    const allowRecovery = autoRetry && settings.asrProvider === "openai";
+    return Promise.resolve(startQuietSession(partial => this.createBaseSession(settings, partial), stats => log.info("quiet audio enhanced", stats), {
+      streaming: true,
+      onPartial,
+      autoRetry: allowRecovery,
+      audioPaced: settings.asrProvider === "seed-asr",
+      deadlineAt: (requestedAt, samples) => {
+        // A released, queued take (or a voice first heard at drain)
+        // may not request ASR until long after release. Start its budget at
+        // the later event, once, without extending it for retries or polish.
+        if (requestedAt !== undefined && requestedAt > this.releasedAt) {
+          this.deadlineAt = Math.max(this.deadlineAt, requestedAt + quietWaitBudgetMs(settings.asrProvider, samples ?? 0));
+        }
+        return this.deadlineAt || Date.now() + 30_000;
+      },
+      primary: DEFAULT_DESKTOP_QUIET_PROCESSING,
+      fallback: DEFAULT_DESKTOP_QUIET_PROCESSING,
+      onAttempt: stats => { log.info("quiet recognition attempt", stats); if (stats.attempt === 1 && allowRecovery && ["empty", "network", "timeout"].includes(stats.outcome)) this.report("transcribing", t("quiet.recovering")); },
+    }));
   }
 
   private createBaseSession(
@@ -941,20 +913,18 @@ export class Dictation {
     this.busy = true;
     this.pendingEnd = null;
     this.partial = "";
-    const settings = getSettings();
+    const settings = productionSettings();
+    this.remoteSource = failed.remote;
     try {
       this.report("connecting");
       this.activeProvider = settings.asrProvider;
       this.stoppedMono = performance.now(); this.timing = {};
       this.deadlineAt = Date.now() + quietWaitBudgetMs(settings.asrProvider, failed.frames.reduce((n, f) => n + f.length, 0));
-      this.quietProcessing = failed.processing; this.quietMode = failed.quietMode;
-      this.phoneQuietProfile = failed.phoneQuietProfile;
-      const session = await this.createSession({ ...settings, quietMode: failed.quietMode, quietProcessing: failed.processing }, (text) => this.setPartial(text), false, failed.phoneQuietProfile);
+      const session = await this.createSession(settings, (text) => this.setPartial(text), false);
       if (this.pendingEnd === "cancel") { this.pendingEnd = null; session.cancel(); this.abortFinish(); return true; }
       for (const frame of failed.frames) session.pushPcm(frame);
       this.session = session;
       this.startedAt = Date.now() - failed.durationMs;
-      this.quietMode = failed.quietMode;
       this.levels = new AudioLevelMeter();
       for (const frame of failed.frames) this.levels.push(frame);
       this.allFrames = failed.frames; this.cachedSamples = failed.frames.reduce((n,f) => n+f.length,0);
@@ -971,7 +941,8 @@ export class Dictation {
   private async resolveFailedEntry(id: string, text: string, raw: string, timing?: DictationTiming): Promise<void> {
     const entry = getHistory().find((h) => h.id === id);
     if (entry?.audioFile && existsSync(entry.audioFile)) await rm(entry.audioFile, { force: true });
-    const patch: Partial<FailedHistoryItem> = {
+    const patch: Partial<HistoryItem> = {
+      quietMode: true, processing: DEFAULT_DESKTOP_QUIET_PROCESSING,
       text,
       raw,
       at: Date.now(),
@@ -981,7 +952,6 @@ export class Dictation {
       provider: getSettings().asrProvider,
       timing,
     };
-    if ((entry as FailedHistoryItem | undefined)?.phoneQuietProfile) patch.phoneQuietProfile = undefined;
     updateHistoryItem(id, patch);
   }
 
@@ -994,20 +964,22 @@ export class Dictation {
     if (entry.audioComplete === false) return { ok: false, detail: t("quiet.integrity") };
     this.busy = true; this.finalizing = true; this.finishCancelled = false; this.pasteCancelled = false;
     this.deadlineAt = Date.now() + 30_000;
+    const settings = productionSettings();
+    this.remoteSource = entry.source === "phone";
+    this.activeProvider = settings.asrProvider;
+    this.retryingAudio = true; this.stoppedMono = performance.now(); this.timing = {};
     this.report("transcribing");
-    const settings = { ...getSettings(), quietMode: recent ? true : entry.quietMode ?? getSettings().quietMode, quietProcessing: entry.processing ?? captureProcessing(getSettings().quietProcessing, entry.source === "phone") };
-    const storedProfile = (entry as FailedHistoryItem).phoneQuietProfile;
-    const phoneQuietProfile = recent?.phoneQuietProfile ?? (entry.source === "phone" && storedProfile
-      ? resolvePhoneQuietProfile(storedProfile, legacyPhoneProcessing(settings.quietProcessing)) : undefined);
     let session: DoubaoSession | null = null;
     try {
       const frames = recent?.frames ?? await wavToFrames(entry.audioFile!);
       this.deadlineAt = Date.now() + quietWaitBudgetMs(settings.asrProvider, frames.reduce((n, f) => n + f.length, 0));
-      session = await this.createSession(settings, undefined, false, phoneQuietProfile);
+      session = await this.createSession(settings, undefined, false);
       if (this.pasteCancelled || this.finishCancelled) return { ok: false, detail: t("toast.canceled") };
       this.finishing = session;
       for (const frame of frames) session.pushPcm(frame);
+      const started = performance.now();
       const raw = await session.finish();
+      this.timing.recognitionMs = Math.round(performance.now() - started);
       if (this.finishCancelled || this.pasteCancelled) return { ok: false, detail: t("toast.canceled") };
       if (!hasTranscript(raw)) return { ok: false, detail: t("quiet.empty") };
       this.finishing = null;
@@ -1017,7 +989,7 @@ export class Dictation {
       if (this.finishCancelled || this.pasteCancelled || this.polishAbort.signal.aborted) return { ok: false, detail: t("toast.canceled") };
       if (!getHistory().some(h => h.id === id)) return { ok: false, detail: t("history.retryGone") };
       if (entry.status === "failed") {
-        await this.resolveFailedEntry(id, text, raw); addStats(text, entry.durationMs);
+        await this.resolveFailedEntry(id, text, raw, this.timingSnapshot("success")); addStats(text, entry.durationMs);
       } else {
         updateHistoryItem(id, { candidates: [...(entry.candidates ?? []), { raw, text, at: Date.now() }].slice(-2) });
       }
@@ -1030,6 +1002,7 @@ export class Dictation {
       const detail = this.failureDetail(error);
       return { ok: false, detail: this.failureMessage(error, detail, settings.quietMode) };
     } finally {
+      this.retryingAudio = false; this.deadlineAt = 0;
       session?.cancel(); this.finishing = null; this.polishAbort = null;
       this.busy = false; this.finalizing = false; this.finishCancelled = false; this.pasteCancelled = false;
       this.report("idle"); this.resumeQueued();
@@ -1061,20 +1034,18 @@ export class Dictation {
   private async rememberFailure(error: unknown, durationMs: number): Promise<void> {
     const kind = quietFailure(error);
     const detail = this.failureDetail(error);
-    const message = this.failureMessage(error, detail, this.quietMode);
+    const message = this.failureMessage(error, detail, true);
     log.warn("dictation recognition failed", {
       provider: this.activeProvider, source: this.remoteSource ? "phone" : "desktop",
-      quietMode: this.quietMode, kind, detail,
+      quietMode: true, kind, detail,
     });
     const settings = getSettings(), priorId = this.lastFailed?.historyId;
     const id = priorId && getHistory().some(h => h.id === priorId) ? priorId : randomUUID();
     const complete = this.cacheComplete && !this.captures.get(this.captureToken)?.issue && kind !== "integrity";
     const audioFile = id === priorId ? getHistory().find(h => h.id === id)?.audioFile : await saveFailedAudio(id, this.allFrames);
-    const item: FailedHistoryItem = { id, at: Date.now(), text: "", raw: "", durationMs, status: "failed", error: message, audioFile, provider: settings.asrProvider, source: this.remoteSource ? "phone" : undefined, quietMode: this.quietMode, processing: this.quietProcessing, failureKind: kind, audioComplete: complete, audioSamples: this.cachedSamples, timing: this.timingSnapshot(kind === "empty" ? "empty" : "error") };
-    const phoneQuietProfile = this.quietMode ? this.phoneQuietProfile : undefined;
-    if (phoneQuietProfile) item.phoneQuietProfile = phoneQuietProfile;
+    const item: HistoryItem = { id, at: Date.now(), text: "", raw: "", durationMs, status: "failed", error: message, audioFile, provider: settings.asrProvider, source: this.remoteSource ? "phone" : undefined, quietMode: true, processing: DEFAULT_DESKTOP_QUIET_PROCESSING, failureKind: kind, audioComplete: complete, audioSamples: this.cachedSamples, timing: this.timingSnapshot(kind === "empty" ? "empty" : "error") };
     if (id === priorId) updateHistoryItem(id, item); else addHistory(item);
-    this.lastFailed = complete ? { frames: this.allFrames, durationMs, maxPeak: this.levels.peak, quietMode: this.quietMode, processing: this.quietProcessing, phoneQuietProfile, at: Date.now(), historyId: id } : null;
+    this.lastFailed = complete ? { frames: this.allFrames, durationMs, remote: this.remoteSource, at: Date.now(), historyId: id } : null;
     if (this.failedTimer) clearTimeout(this.failedTimer);
     this.failedTimer = setTimeout(() => { this.lastFailed = null; this.failedTimer = null; }, RETRY_WINDOW_MS);
     this.failedTimer.unref?.();
@@ -1168,12 +1139,12 @@ export class Dictation {
       if (!this.remoteSource && !this.retryingAudio && this.captures.get(captureToken)?.drained) {
         this.timing.captureDrainMs = Math.max(0, Math.round(performance.now() - this.stoppedMono));
       }
-      if (this.activeProvider === "seed-asr" && this.quietMode) {
+      if (this.activeProvider === "seed-asr") {
         this.deadlineAt = (this.releasedAt || Date.now()) + quietWaitBudgetMs(this.activeProvider, this.cachedSamples);
       }
       if (this.diagnosisCapture) { await this.finalizeDiagnosis(); return; }
       const capture = this.captures.get(this.captureToken);
-      if ((this.quietMode && capture?.issue) || (this.remoteSource && !this.retryingAudio && !capture?.drained)) {
+      if (capture?.issue || (this.remoteSource && !this.retryingAudio && !capture?.drained)) {
         this.session?.cancel(); this.session = null;
         this.deps.recorder()?.webContents.send("recorder:stop"); this.unmute();
         await this.rememberFailure(new QuietRecognitionError("integrity", capture?.issue ?? "phone-drain"), Date.now() - this.startedAt);
@@ -1225,10 +1196,9 @@ export class Dictation {
     this.report("transcribing", "正在本机保存诊断录音，不发送给识别服务");
     try {
       const phone: DiagnosisCaptureInput["phone"] = this.remoteSource ? { ...diagnosis.phone } : undefined;
-      if (phone && diagnosis.settings.quietMode) {
-        // Replay the primary production DSP locally; diagnosis capture never opens an ASR session.
-        const enhanced = renderQuietAudio(this.allFrames, this.phoneQuietProfile?.processing ?? this.quietProcessing,
-          streamsQuietAudio(diagnosis.settings.provider), this.phoneQuietProfile?.fixedGainDb);
+      if (phone) {
+        // Replay Stage 3 with the production streaming DSP. No provider is opened for capture.
+        const enhanced = renderQuietAudio(this.allFrames, "adaptive", true);
         phone.postQuietFrames = enhanced.frames;
         phone.postQuietGainDb = enhanced.gainDb;
       }
@@ -1254,12 +1224,14 @@ export class Dictation {
     this.rewriteTarget = null;
     const rewriteWin = this.rewriteWin;
     this.rewriteWin = null;
-    const settings = { ...getSettings(), quietMode: this.quietMode };
+    const settings = productionSettings();
     const durationMs = (this.releasedAt || Date.now()) - this.startedAt;
     this.deps.recorder()?.webContents.send("recorder:stop");
     this.unmute();
-    log.info("dictation finalize", { durationMs, quietMode: this.quietMode, ...this.levels.snapshot() });
-    if (durationMs < settings.minRecordMs || !this.levels.hasSignal(this.quietMode)) {
+    log.info("dictation finalize", { durationMs, quietMode: true, ...this.levels.snapshot() });
+    // Both capture sources share the shorter default, preserving explicit minimums.
+    const minimumMs = settings.minRecordMs === 300 ? 200 : settings.minRecordMs;
+    if (durationMs < minimumMs) {
       session.cancel();
       this.busy = false;
       this.allFrames = []; this.buffered = []; this.cachedSamples = 0;
@@ -1303,12 +1275,8 @@ export class Dictation {
 
     // 纯标点/无字词的识别产物（呼吸声、噪声段常被 ASR 输出为「。」）按无有效语音处理，不落字不入历史
     const noContent = !/[\p{L}\p{N}]/u.test(raw);
-    if (durationMs < settings.minRecordMs || !raw || noContent) {
-      if (this.quietMode) { await this.rememberFailure(new QuietRecognitionError("empty", "Empty transcript"), durationMs); return; }
-      this.busy = false;
-      this.partial = "";
-      this.report("idle");
-      if (!raw || noContent) this.showNoSpeechToast();
+    if (!raw || noContent) {
+      await this.rememberFailure(new QuietRecognitionError("empty", "Empty transcript"), durationMs);
       return;
     }
 
@@ -1432,7 +1400,7 @@ export class Dictation {
           text,
           raw,
           durationMs,
-          quietMode: this.quietMode, processing: this.quietProcessing, audioSamples: this.cachedSamples, audioComplete: this.cacheComplete,
+          quietMode: true, processing: DEFAULT_DESKTOP_QUIET_PROCESSING, audioSamples: this.cachedSamples, audioComplete: this.cacheComplete,
           failed,
           provider: settings.asrProvider,
           source: this.remoteSource ? "phone" : undefined,
@@ -1442,8 +1410,8 @@ export class Dictation {
       );
     }
 
-    if (this.quietMode && !rewriteTarget && this.cacheComplete && !this.pendingStart) {
-      this.recent = { id: historyId, frames: this.allFrames, phoneQuietProfile: this.phoneQuietProfile, expiresAt: Date.now() + RETRY_WINDOW_MS };
+    if (!rewriteTarget && this.cacheComplete && !this.pendingStart) {
+      this.recent = { id: historyId, frames: this.allFrames, expiresAt: Date.now() + RETRY_WINDOW_MS };
       if (this.recentTimer) clearTimeout(this.recentTimer);
       this.recentTimer = setTimeout(() => { this.recent = null; this.recentTimer = null; this.deps.broadcast(this.status()); }, RETRY_WINDOW_MS);
       this.recentTimer.unref?.();
@@ -1480,18 +1448,9 @@ export class Dictation {
     }, 1200);
   }
 
-  /** 无有效语音的收尾提示：整段只有数字底噪时换更可行动的文案——问题在麦克风而非用户没说话 */
   private showNoSpeechToast(): void {
-    if (this.quietMode) {
-      const key = this.levels.snapshot().samples === 0 ? "quiet.noAudio" : "quiet.silent";
-      this.deps.showToast(t("toast.noSpeech"), t(key));
-      return;
-    }
-    const dead = this.levels.peak < 100;
-    this.deps.showToast(
-      t(dead ? "toast.micSilent" : "toast.noSpeech"),
-      t(dead ? "toast.micSilentBody" : "toast.noSpeechBody"),
-    );
+    const key = this.levels.snapshot().samples === 0 ? "quiet.noAudio" : "quiet.silent";
+    this.deps.showToast(t("toast.noSpeech"), t(key));
   }
 
 

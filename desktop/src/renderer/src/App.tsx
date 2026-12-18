@@ -240,7 +240,6 @@ export default function App() {
             doubaoReady={doubaoReady}
             stats={stats ?? init.stats}
             remoteMic={<RemoteMicPanel t={t} s={settings} update={update} variant="home" />}
-            setQuietMode={async enabled => { await persistSettings({ quietMode: enabled }); }}
             setPolishEnabled={async enabled => { await persistSettings({ polishEnabled: enabled }); }}
             shortcuts={preferences.shortcuts}
             goDiagnosis={() => setPage("diagnosis")}
@@ -279,7 +278,7 @@ export default function App() {
           />
         )}
         <div hidden={page !== "diagnosis"}>
-          <Diagnosis active={page === "diagnosis"} recording={recordingOrProcessing || modelTesting} settingsSaving={settingsSaving} settings={settings} onSavePhoneCapture={persistSettings} goHome={() => setPage("home")} goSettings={() => { setSettingsJump("model"); setPage("settings"); }} onBusyChange={setDiagnosisBusy} onCaptureStatus={setDiagnosisCapture} />
+          <Diagnosis active={page === "diagnosis"} recording={recordingOrProcessing || modelTesting} settingsSaving={settingsSaving} settings={settings} goHome={() => setPage("home")} goSettings={() => { setSettingsJump("model"); setPage("settings"); }} onBusyChange={setDiagnosisBusy} onCaptureStatus={setDiagnosisCapture} />
         </div>
         {page === "settings" && (
           <SettingsPage

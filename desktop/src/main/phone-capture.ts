@@ -1,8 +1,8 @@
 import { PHONE_DIAGNOSIS_MAGIC, PhoneCaptureTap, type PhoneCaptureEvidence } from "./phone-capture-tap";
 import type { DiagnosisPhoneTelemetry } from "../shared/recognition-diagnostics";
-import { DEFAULT_PHONE_CAPTURE } from "../shared/phone-capture-settings";
-import type { CaptureDiagnostics, PhoneCapturePreset, PhoneCaptureProcessing, PhoneCaptureSettings } from "../shared/types";
+import type { CaptureDiagnostics } from "../shared/types";
 
+const RAW_CONSTRAINTS = { echoCancellation: false, noiseSuppression: false, autoGainControl: false } as const;
 export const PHONE_PCM_MAGIC = 0x32505351;
 export const PHONE_PROTOCOL = 2;
 export interface PhoneCaptureStart {
@@ -11,8 +11,6 @@ export interface PhoneCaptureStart {
   actual: CaptureDiagnostics["actual"];
   contextSampleRate: number;
   streamReadyMs: number;
-  /** Server-owned settings validated at capture start; never trust client DSP values. */
-  profile: Readonly<PhoneCaptureSettings>;
 }
 export interface PhoneCaptureDiagnostic {
   id: number; stage: string; elapsedMs: number; frames: number; samples: number;
@@ -27,8 +25,6 @@ export interface PhoneCaptureTiming {
 }
 interface Callbacks {
   isBusy: () => boolean;
-  settings: () => { quietMode: boolean; echoCancellation: boolean; noiseSuppression?: boolean; autoGainControl?: boolean;
-    comparisonPreset?: PhoneCapturePreset; processing?: PhoneCaptureProcessing; fixedGainDb?: number };
   diagnosisConsent?: () => { armed: boolean; raw: boolean };
   evidence?: (value: PhoneCaptureEvidence) => void;
   start: (capture: PhoneCaptureStart) => Promise<void>;
@@ -57,7 +53,8 @@ export class PhoneCaptureReceiver {
   get id(): number | undefined { return this.capture?.id; }
   config(): void {
     const consent = this.callbacks.diagnosisConsent?.();
-    this.callbacks.send({ type: "config", protocol: PHONE_PROTOCOL, ...this.callbacks.settings(),
+    // quietMode only tells cached v2 pages to request NS and AGC off.
+    this.callbacks.send({ type: "config", protocol: PHONE_PROTOCOL, capturePolicy: "raw-pcm", quietMode: true, ...RAW_CONSTRAINTS,
       ...(consent ? { diagnosisAudio: this.capture ? this.capture.tap?.rawAllowed === true : consent.armed && consent.raw } : {}) });
   }
   private retire(): number | undefined {
@@ -110,27 +107,22 @@ export class PhoneCaptureReceiver {
       if (!validId(msg.id) || this.retired.has(msg.id)) return;
       if (this.capture?.id === msg.id) { this.callbacks.send({ type: "accepted", id: msg.id }); return; }
       if (this.capture || this.callbacks.isBusy()) { this.callbacks.send({ type: "busy", id: msg.id }); return; }
-      const configured = this.callbacks.settings();
-      if (msg.protocol !== PHONE_PROTOCOL || msg.sampleRate !== 16000 || !validRate(msg.contextSampleRate) ||
-          (msg.contextSampleRate !== 16000 && msg.comparisonPreset !== "optimized")) {
+      if (msg.protocol !== PHONE_PROTOCOL || msg.sampleRate !== 16000 || !validRate(msg.contextSampleRate)) {
         this.callbacks.send({ type: "capture-error", id: msg.id, message: "手机录音格式不兼容，请刷新轻说手机页面" }); return;
       }
-      const legacyRequested = { echoCancellation: configured.echoCancellation, noiseSuppression: !configured.quietMode,
-        ...(configured.quietMode ? { autoGainControl: false } : {}) };
-      const requested = { ...legacyRequested, noiseSuppression: configured.noiseSuppression ?? legacyRequested.noiseSuppression,
-        ...(configured.autoGainControl !== undefined ? { autoGainControl: configured.autoGainControl } : {}) };
-      // Cached pre-profile pages remain usable in the old 16 kHz format; they do not claim a preset.
-      const legacyPage = msg.comparisonPreset === undefined;
-      const expected = legacyPage ? { quietMode: configured.quietMode, echoCancellation: configured.echoCancellation } : { ...configured, ...requested };
-      const clientRequested = msg.requested && typeof msg.requested === "object" ? msg.requested as Record<string, unknown> : {};
-      const changed = Object.entries(expected).filter(([key, value]) => {
-        const supplied = [clientRequested[key], msg[key]].filter(field => field !== undefined);
-        return (!legacyPage && supplied.length === 0) || supplied.some(field => field !== value);
-      }).map(([key]) => key);
-      if (changed.length) {
-        this.callbacks.send({ type: "capture-error", id: msg.id, message: "电脑录音设置已改变（" + changed.join("、") + "），请点击重新录音" }); this.config(); return;
-      }
+      // Cached v2 pages must prove all three requests too. Never infer them from a DSP preset.
+      const requested = msg.requested && typeof msg.requested === "object" ? msg.requested as Record<string, unknown> : {};
       const raw = msg.trackSettings && typeof msg.trackSettings === "object" ? msg.trackSettings as Record<string, unknown> : {};
+      const names = Object.keys(RAW_CONSTRAINTS);
+      const effect = names.find(name => raw[name] !== undefined && raw[name] !== false);
+      if (effect || (msg.capturePolicy !== undefined && msg.capturePolicy !== "raw-pcm") || names.some(name =>
+        requested[name] !== false || (msg[name] !== undefined && msg[name] !== false))) {
+        const value = effect && raw[effect];
+        const reported = typeof value === "string" ? JSON.stringify(value.slice(0, 48)) :
+          typeof value === "boolean" || typeof value === "number" || value === null ? String(value) : "invalid";
+        const detail = effect ? `（设备报告 ${effect}=${reported}）` : "";
+        this.callbacks.send({ type: "capture-error", id: msg.id, message: `无法确认手机音频处理已关闭${detail}，请刷新轻说手机页面或更换浏览器` }); return;
+      }
       const actual: NonNullable<DiagnosisPhoneTelemetry["trackSettings"]> = {};
       for (const key of ["echoCancellation", "noiseSuppression", "autoGainControl"] as const) if (typeof raw[key] === "boolean") actual[key] = raw[key];
       for (const key of ["sampleRate", "channelCount"] as const) if (typeof raw[key] === "number" && Number.isFinite(raw[key])) actual[key] = raw[key];
@@ -138,13 +130,7 @@ export class PhoneCaptureReceiver {
       const tap = consent?.armed ? new PhoneCaptureTap(consent.raw && msg.diagnosisStage1Source === "pre-worklet", msg, actual, msg.contextSampleRate) : undefined;
       const capture = this.capture = { id: msg.id, frames: 0, samples: 0, tap };
       const streamReadyMs = typeof msg.streamReadyMs === "number" && msg.streamReadyMs >= 0 && Number.isFinite(msg.streamReadyMs) ? msg.streamReadyMs : 0;
-      const effective = legacyPage ? legacyRequested : requested;
-      const profile = Object.freeze({ ...DEFAULT_PHONE_CAPTURE, ...effective,
-        comparisonPreset: legacyPage ? "legacy" : configured.comparisonPreset ?? "legacy",
-        ...(configured.processing === undefined ? {} : { processing: configured.processing }),
-        ...(configured.fixedGainDb === undefined ? {} : { fixedGainDb: configured.fixedGainDb }),
-      });
-      void this.callbacks.start({ id: msg.id, requested: effective, actual, contextSampleRate: msg.contextSampleRate, streamReadyMs, profile }).catch(() => { if (this.capture === capture) this.fail("电脑未能开始录音，请检查电脑端状态"); });
+      void this.callbacks.start({ id: msg.id, requested: { ...RAW_CONSTRAINTS }, actual, contextSampleRate: msg.contextSampleRate, streamReadyMs }).catch(() => { if (this.capture === capture) this.fail("电脑未能开始录音，请检查电脑端状态"); });
       this.callbacks.send({ type: "accepted", id: msg.id });
     } else if (msg.type === "stop-request" && this.capture && msg.id === this.capture.id) {
       // Observation only. Tail PCM is still accepted and only the original stop can commit.

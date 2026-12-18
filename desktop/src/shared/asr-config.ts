@@ -20,7 +20,7 @@ export function recognitionModel(settings: Settings): string {
 
 export function validateAsrSettingsPatch(patch: Partial<Settings>): void {
   if (patch.quietFixedGainDb !== undefined && (typeof patch.quietFixedGainDb !== "number" || !Number.isFinite(patch.quietFixedGainDb) || patch.quietFixedGainDb < 0 || patch.quietFixedGainDb > 30)) throw new Error("Desktop fixed gain must be between 0 and 30 dB.");
-  if (patch.quietProcessing !== undefined && !["raw", "gain", "highpass", "highpass-gain", "highpass-fixed"].includes(patch.quietProcessing)) throw new Error("请选择有效的桌面音频处理方式。");
+  if (patch.quietProcessing !== undefined && !["raw", "gain", "highpass", "highpass-gain", "highpass-fixed", "adaptive"].includes(patch.quietProcessing)) throw new Error("请选择有效的桌面音频处理方式。");
   if (patch.asrProvider !== undefined && !ASR_PROVIDERS.includes(patch.asrProvider)) throw new Error("请选择有效的语音识别服务。");
   if (patch.seedAsrAuthMode !== undefined && !["api-key", "legacy"].includes(patch.seedAsrAuthMode)) throw new Error("请选择有效的豆包鉴权方式。");
   if (patch.seedAsrResourceId !== undefined && !SEED_ASR_RESOURCES.includes(patch.seedAsrResourceId as typeof SEED_ASR_RESOURCES[number])) throw new Error("请选择已开通的 Seed-ASR 2.0 资源。");

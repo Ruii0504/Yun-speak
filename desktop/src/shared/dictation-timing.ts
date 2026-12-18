@@ -4,6 +4,7 @@ export interface DictationTiming {
   provider: string;
   quietMode: boolean;
   processing: string;
+  /** New recordings: PCM processing mode, not upload transport. Older records used provider routing; do not infer network traffic. */
   mode: "streaming" | "buffered";
   /** 电脑 stop 到本机录音尾帧完成。 */
   captureDrainMs?: number;

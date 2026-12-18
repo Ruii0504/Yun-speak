@@ -47,7 +47,6 @@ let pcmSock: Socket | null = null;
 let starting = false;
 let stopWhileStarting = false;
 let activeDevice = "";
-let activeQuietMode = false;
 let activeToken = 0;
 let captureStartedAt = 0;
 let firstPacket = true;
@@ -68,21 +67,21 @@ function errorMessage(error: unknown): string {
   const name = error instanceof Error ? error.name : "";
   return name === "NotAllowedError" || name === "SecurityError" ? "@micDenied" : name === "NotFoundError" || name === "OverconstrainedError" ? "@micNotFound" : error instanceof Error ? error.message : String(error);
 }
-async function start(deviceId = "", requestId?: number, quietMode = false, captureToken = 0, pressedAt = Date.now(), echoCancellation = true): Promise<void> {
+async function start(deviceId = "", requestId?: number, _quietMode = true, captureToken = 0, pressedAt = Date.now(), echoCancellation = true): Promise<void> {
   if (starting) await settled;
-  if (ctx && activeDevice === deviceId && activeQuietMode === quietMode && activeToken === captureToken) { ipcRenderer.send("recorder:ready", undefined, requestId); return; }
+  if (ctx && activeDevice === deviceId && activeToken === captureToken) { ipcRenderer.send("recorder:ready", undefined, requestId); return; }
   if (ctx) await stop();
   starting = true; stopWhileStarting = false;
   let resolveSettled!: () => void;
   settled = new Promise(resolve => { resolveSettled = resolve; });
   try {
-    const base = { channelCount: 1, echoCancellation: quietMode ? echoCancellation : true, noiseSuppression: !quietMode, autoGainControl: !quietMode };
+    // Desktop dictation always uses the former quiet-mode capture constraints.
+    const base = { channelCount: 1, echoCancellation, noiseSuppression: false, autoGainControl: false };
     stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...base, deviceId: { exact: deviceId } } : base });
     activeToken = captureToken; captureStartedAt = pressedAt; firstPacket = true;
     activeDevice = deviceId;
-    activeQuietMode = quietMode;
     ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
-    if (quietMode && ctx.sampleRate !== undefined && ctx.sampleRate !== SAMPLE_RATE) throw new Error("麦克风采样率与 16 kHz 录音格式不一致，请更换设备后重试。");
+    if (ctx.sampleRate !== undefined && ctx.sampleRate !== SAMPLE_RATE) throw new Error("麦克风采样率与 16 kHz 录音格式不一致，请更换设备后重试。");
     const actual = stream.getAudioTracks?.()[0]?.getSettings?.() ?? {};
     control({ kind: "start", captureToken, requested: { echoCancellation: base.echoCancellation, noiseSuppression: base.noiseSuppression, autoGainControl: base.autoGainControl }, actual: { echoCancellation: actual.echoCancellation, noiseSuppression: actual.noiseSuppression, autoGainControl: actual.autoGainControl, sampleRate: actual.sampleRate, channelCount: actual.channelCount }, contextSampleRate: ctx.sampleRate ?? SAMPLE_RATE, streamReadyMs: Date.now() - captureStartedAt });
     const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));

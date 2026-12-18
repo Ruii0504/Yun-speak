@@ -37,7 +37,6 @@ function Home(props: {
   goRemoteMic: () => void;
   goModelSettings: () => void;
   update: (patch: Partial<Settings>) => void;
-  setQuietMode: (enabled: boolean) => Promise<void>;
   setPolishEnabled: (enabled: boolean) => Promise<void>;
   remoteMic?: ReactNode;
   shortcuts: ShortcutMap;
@@ -45,16 +44,6 @@ function Home(props: {
   averageDictationSpeed?: number | null;
 }) {
   const { t, settings, stats } = props;
-  const [quietSaving, setQuietSaving] = useState(false);
-  const [quietSaveError, setQuietSaveError] = useState(false);
-  const toggleQuietMode = async (): Promise<void> => {
-    if (quietSaving || props.recording) return;
-    setQuietSaving(true);
-    setQuietSaveError(false);
-    try { await props.setQuietMode(!settings.quietMode); }
-    catch { setQuietSaveError(true); }
-    finally { setQuietSaving(false); }
-  };
   const [polishSaving, setPolishSaving] = useState(false);
   const [polishSaveError, setPolishSaveError] = useState(false);
   const hasPolishEndpoint = Boolean(settings.polishBaseUrl.trim());
@@ -109,30 +98,6 @@ function Home(props: {
         <p className="home-intro">少一点敲打，多一点自然表达。把注意力留给眼前的工作。</p>
       </header>
 
-      <section className={`home-quiet-control${settings.quietMode ? " is-active" : ""}`} aria-label={t("home.quietMode")}>
-        <div className="home-quiet-copy">
-          <span className="home-quiet-title">{t("home.quietMode")}</span>
-          <p id="quiet-mode-hint">{t("home.quietModeHint")}</p>
-          {quietSaveError && <p role="alert">{t("home.quietModeSaveError")}</p>}
-        </div>
-        <div className="home-quiet-action">
-          <span aria-hidden="true">{t(settings.quietMode ? "home.quietModeOn" : "home.quietModeOff")}</span>
-          <button
-            type="button"
-            role="switch"
-            aria-label={t("home.quietMode")}
-            aria-describedby="quiet-mode-hint"
-            aria-checked={settings.quietMode}
-            className="home-quiet-switch"
-            disabled={quietSaving || props.recording}
-            aria-busy={quietSaving}
-            onClick={() => void toggleQuietMode()}
-          >
-            <span />
-          </button>
-        </div>
-      </section>
-
       <section className={`home-quiet-control${settings.polishEnabled && hasPolishEndpoint ? " is-active" : ""}`} aria-label={t("home.polishMode")}>
         <div className="home-quiet-copy">
           <span className="home-quiet-title">{t("home.polishMode")}</span>
@@ -148,7 +113,7 @@ function Home(props: {
           {polishSaveError && <p role="alert">{t("home.polishModeSaveError")}</p>}
         </div>
         <div className="home-quiet-action">
-          <span aria-hidden="true">{t(settings.polishEnabled && !hasPolishEndpoint ? "home.polishSetupStatus" : settings.polishEnabled ? "home.quietModeOn" : "home.quietModeOff")}</span>
+          <span aria-hidden="true">{t(settings.polishEnabled && !hasPolishEndpoint ? "home.polishSetupStatus" : settings.polishEnabled ? "home.polishModeOn" : "home.polishModeOff")}</span>
           <button
             type="button"
             role="switch"

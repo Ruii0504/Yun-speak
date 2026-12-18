@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("../api", () => ({ api: { localModels: vi.fn(async () => []) } }));
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Settings } from "../../../shared/types";
 import { createPrototypePreferences, preferencesPatch } from "./settings/prototypeTypes";
 import { SeedAsrFields } from "./settings/SeedAsrFields";
 import { Diagnosis } from "./Diagnosis";
+import { Home } from "./Home";
+import { AudioPreferencesSection } from "./settings/AudioPreferencesSection";
 import { diagnosisApi, diagnosisPhoneApi, type DiagnosisApi } from "../lib/diagnosisApi";
 import { recognitionCredentialError, redactRecognitionError, SEED_RESOURCE_CONCURRENT, SEED_RESOURCE_DURATION } from "../lib/recognitionConfig";
 import { getT } from "../i18n";
@@ -23,6 +26,26 @@ const settings: Settings = {
 };
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("fixed adaptive desktop audio UI", () => {
+  it("removes the home quiet-mode switch while keeping the polish switch", () => {
+    const html = renderToStaticMarkup(<Home t={getT("zh-CN", "zh-CN")} settings={settings} doubaoReady={true}
+      stats={{ words: 0, durationMs: 0, sessions: 0, savedMs: 0 }} goSettings={() => undefined} goDiagnosis={() => undefined}
+      diagnosisArmed={false} recording={false} goRemoteMic={() => undefined} goModelSettings={() => undefined}
+      update={() => undefined} setPolishEnabled={async () => undefined} remoteMic={<div />} shortcuts={{ dictation: ["ControlRight"], translation: ["AltRight"], question: ["AltRight", "ControlRight"] }} />);
+    expect(html).not.toContain("\u8f7b\u58f0");
+    expect(html).not.toContain("quietMode");
+    expect(html).toContain("\u667a\u80fd\u6da6\u8272");
+  });
+
+  it("removes the computer quiet capture toggle and processing selector", () => {
+    const html = renderToStaticMarkup(<AudioPreferencesSection value={{ quietEchoCancellation: true, deviceId: "", remoteEnabled: false, remoteMode: "lan", relayUrl: "" }} onChange={() => undefined} remoteMic={<div />} />);
+    expect(html).not.toContain("\u8f7b\u58f0\u56de\u58f0\u6d88\u9664");
+    expect(html).not.toContain("\u5904\u7406\u6a21\u5f0f");
+    expect(html).not.toContain("\u8f7b\u58f0\u5904\u7406");
+    expect(html).toContain("\u9ea6\u514b\u98ce");
+  });
+});
 
 describe("recognition provider preferences", () => {
   it.each(["api-key", "legacy"] as const)("saves official %s credentials independently of compatible API and editing preferences", mode => {

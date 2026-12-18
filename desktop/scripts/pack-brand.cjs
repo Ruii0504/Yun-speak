@@ -47,12 +47,18 @@ async function main() {
   require('./publish-runtime.cjs').publishRuntime({
     brand, appPath, relativeExe, switchRuntime,
     writeShortcuts: () => {
-      const result = spawnSync(path.join(runtime, 'electron.exe'), [path.join(root, 'scripts/write-brand-shortcuts.cjs'), '--exe', path.join(appPath, 'Qingshuo.exe'), '--all-versions'], { stdio: 'inherit', env: shortcutEnv, windowsHide: true });
+      const result = spawnSync(path.join(runtime, 'electron.exe'), [path.join(root, 'scripts/write-brand-shortcuts.cjs'), '--exe', path.join(appPath, 'Qingshuo.exe')], { stdio: 'inherit', env: shortcutEnv, windowsHide: true });
       if (result.status !== 0 || result.error) throw new Error('Version shortcuts failed (' + result.status + '): ' + (result.error || 'see helper output'));
     }
   });
   console.log('Brand executable: ' + path.join(brand, relativeExe));
-  await require('./prune-runtimes.cjs').pruneRuntimes({ keep: 3, dryRun: true });
+  // One version only: keep the runtime that was just published and really delete the rest.
+  // A prune problem (locked files, odd state) must never fail a finished build.
+  try {
+    await require('./prune-runtimes.cjs').pruneRuntimes({ keep: 1 });
+  } catch (error) {
+    console.warn('WARN: runtime pruning skipped: ' + error.message);
+  }
 
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

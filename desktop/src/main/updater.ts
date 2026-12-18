@@ -10,7 +10,7 @@ import { versionNewer } from "../shared/compareVersions";
 import { sha256FromDigest, sha256FromSums } from "../shared/sha256Sums";
 
 /**
- * 应用内更新：检查 GitHub latest release → 复用 download.ts 断点续传下载安装包（单源直链）
+ * 应用内更新：检查 GitHub 最新正式应用版本 → 复用 download.ts 断点续传下载安装包（单源直链）
  * → NSIS 静默安装（/S，per-user 无需提权）后重启。
  *
  * 不用 electron-updater 的原因：发布流程是手工上传、release 资产里没有 latest.yml
@@ -19,7 +19,7 @@ import { sha256FromDigest, sha256FromSums } from "../shared/sha256Sums";
  */
 
 const RELEASE_REPOSITORY = "Ruii0504/Yun-speak";
-const RELEASE_API = `https://api.github.com/repos/${RELEASE_REPOSITORY}/releases/latest`;
+const RELEASE_API = `https://api.github.com/repos/${RELEASE_REPOSITORY}/releases?per_page=100`;
 /** 安装包只准从 GitHub 自家域取（资产直链 302 到 *.githubusercontent.com），跳到其他主机的重定向直接断开 */
 const TRUSTED_HOST = /^(?:[a-z0-9-]+\.)*(?:github\.com|githubusercontent\.com)$/i;
 export const trustedUpdateHost = (hostname: string): boolean => TRUSTED_HOST.test(hostname);
@@ -43,12 +43,14 @@ interface ReleaseAsset {
 }
 
 interface Release {
-  tag_name?: string;
+  tag_name: string;
+  draft?: boolean;
+  prerelease?: boolean;
   assets?: ReleaseAsset[];
 }
 
 /** release tag 只认 v?主.次.补丁：其他字符串（API 异常/恶意内容）不进入版本比较与界面 */
-const TAG_RE = /^v?\d+\.\d+\.\d+$/;
+const TAG_RE = /^v?(\d+\.\d+\.\d+)$/;
 
 /** 与 electron-builder.yml 的 nsis.artifactName 一致；缓存校验和资产选择共用此规则。 */
 function installerFileName(tag: string): string {
@@ -56,14 +58,14 @@ function installerFileName(tag: string): string {
 }
 
 function installerAsset(release: Release | null): ReleaseAsset | undefined {
-  return release?.assets?.find((asset) => asset.name === installerFileName(release.tag_name ?? ""));
+  return release?.assets?.find((asset) => asset.name === installerFileName(release.tag_name));
 }
 
 let releaseCache: { at: number; release: Release | null } | null = null;
 let releaseInflight: Promise<Release | null> | null = null;
 
 /**
- * 拉 latest release 元数据：关于页检查与启动新版提示共用这一份（同一时刻只发一个请求、结果缓存 10 分钟），
+ * 拉正式应用 release 元数据：关于页检查与启动新版提示共用这一份（同一时刻只发起一轮查询、结果缓存 10 分钟），
  * 匿名 API 限额 60 次/时/IP，共享出口 IP 下每省一次都算
  */
 export function fetchLatestRelease(): Promise<Release | null> {
@@ -71,18 +73,23 @@ export function fetchLatestRelease(): Promise<Release | null> {
   if (releaseInflight) return releaseInflight;
   releaseInflight = (async () => {
     try {
-      const res = await fetch(RELEASE_API, {
-        headers: { accept: "application/vnd.github+json" },
-        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-      });
-      // 新仓库没有 release 是正常主路径：缓存「无更新」，不抛错、不触发启动重试或提示。
-      if (res.status === 404) {
-        releaseCache = { at: Date.now(), release: null };
-        return null;
+      // GitHub 按发布时间分页，模型和补发的旧版都可能排在最前面。整轮查询共用超时。
+      const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS);
+      let release: Release | null = null;
+      for (let page = 1; ; page++) {
+        const url = page === 1 ? RELEASE_API : `${RELEASE_API}&page=${page}`;
+        const res = await fetch(url, { headers: { accept: "application/vnd.github+json" }, signal });
+        if (page === 1 && res.status === 404) break;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const releases: Release[] = await res.json();
+        if (!Array.isArray(releases)) throw new Error("Invalid GitHub releases response");
+        for (const item of releases) {
+          if (item?.draft || item?.prerelease || typeof item?.tag_name !== "string" || !TAG_RE.test(item.tag_name)) continue;
+          if (!release || versionNewer(item.tag_name, release.tag_name)) release = item;
+        }
+        // 只读取是否还有下一页，不跟随响应中提供的任意 URL。
+        if (!/rel="next"/.test(res.headers.get("link") ?? "")) break;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const release = (await res.json()) as Release;
-      if (!TAG_RE.test(release.tag_name ?? "")) throw new Error(`unexpected tag ${JSON.stringify(release.tag_name)}`);
       releaseCache = { at: Date.now(), release };
       return release;
     } finally {
@@ -127,7 +134,7 @@ export async function latestReleaseTag(): Promise<string> {
 /** 启动通知的唯一门禁；空 tag（无 release）不能走到弹窗回调。 */
 export function announceUpdateIfNewer(tag: string, announce: (tag: string) => void): void {
   if (process.platform !== "win32") return;
-  if (!tag || !versionNewer(tag, currentVersion())) return;
+  if (!TAG_RE.test(tag) || !versionNewer(tag, currentVersion())) return;
   announce(tag);
 }
 
@@ -170,7 +177,7 @@ export async function checkUpdate(): Promise<UpdateCheck> {
     return { status: "failed", error: error instanceof Error ? error.message : String(error) };
   }
   if (!release) return { status: "upToDate", tag: "" };
-  const tag = release.tag_name ?? "";
+  const tag = release.tag_name;
   if (!versionNewer(tag, currentVersion())) return { status: "upToDate", tag };
   if (process.platform !== "win32") return { status: "releaseOnly", tag };
   if (cached && cached.tag === tag && Date.now() - cached.at < CHECK_CACHE_MS) {

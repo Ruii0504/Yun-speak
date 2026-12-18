@@ -41,7 +41,7 @@ vi.mock("ws", async () => {
 });
 import { Dictation } from "./dictation";
 import { PHONE_PCM_MAGIC, type PhoneCaptureTiming } from "./phone-capture";
-import { broadcastToPhones, configureRemoteMic, remoteCaptureConfig, startRemoteMic, stopRemoteMic } from "./remotemic";
+import { broadcastToPhones, configureRemoteMic, startRemoteMic, stopRemoteMic } from "./remotemic";
 import type { StatusPayload } from "../shared/types";
 import log from "electron-log/main.js";
 
@@ -51,15 +51,21 @@ let statuses: StatusPayload[];
 let cancel = vi.fn<() => void>();
 let drained = vi.fn<(samples: number, firstFrameMs?: number, timing?: PhoneCaptureTiming) => void>();
 const control = (message: unknown) => wire.emit("message", Buffer.from(JSON.stringify(message)), false);
-const start = (id = 101) => control({ type: "start", id, protocol: 2, sampleRate: 16000, contextSampleRate: 16000 });
+const requested = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+const start = (id = 101) => control({ type: "start", id, protocol: 2, sampleRate: 16000, contextSampleRate: 48000, requested });
 function pcm(id = 101, sequence = 1) {
   const frame = Buffer.alloc(16 + 640);
   frame.writeUInt32LE(PHONE_PCM_MAGIC, 0); frame.writeUInt32LE(id, 4);
   frame.writeUInt32LE(sequence, 8); frame.writeUInt32LE(320, 12);
-  for (let i = 0; i < 320; i++) frame.writeInt16LE(i % 2 ? 1000 : -1000, 16 + i * 2);
+  for (let i = 0; i < 320; i++) frame.writeInt16LE(sequence <= 15 ? 0 : Math.round(1000 * Math.sin(Math.PI * i / 8)), 16 + i * 2);
   wire.emit("message", frame, true);
 }
 async function settled() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
+async function speech(id: number, first = 1) {
+  for (let sequence = first; sequence <= 50; sequence++) pcm(id, sequence);
+  await settled();
+  expect(f.sessions.at(-1)?.frames.length).toBeGreaterThan(0);
+}
 beforeEach(async () => {
   vi.useFakeTimers(); vi.clearAllMocks(); f.sessions = []; f.sockets = []; f.history = [];
   f.settings = { asrProvider: "openai", asrBaseUrl: "https://example.test", asrModel: "test",
@@ -71,7 +77,7 @@ beforeEach(async () => {
     pushSettings: vi.fn(), showToast: vi.fn(), openModelSettings: vi.fn() });
   cancel = vi.fn(() => d.cancel());
   drained = vi.fn((samples, firstFrameMs, timing) => d.remoteCaptureDrained(samples, firstFrameMs, timing));
-  configureRemoteMic({ start: capture => { const opening = d.start(true, capture.profile); d.remoteCaptureStarted(capture); return opening; },
+  configureRemoteMic({ start: capture => { const opening = d.start(true); d.remoteCaptureStarted(capture); return opening; },
     stop: () => d.stop(), cancel, pushPcm: (frame, sequence) => d.remoteCapturePcm(frame, sequence),
     drained,
     isBusy: () => d.isBusy(), onClients: vi.fn() });
@@ -129,8 +135,9 @@ describe("production Dictation / phone receiver startup ownership", () => {
     expect(wire.sent[0].type).toBe("status");
     pcm(); await settled();
     expect(d.status()).toMatchObject({ state: "recording", captureSource: "phone" });
+    expect(f.sessions).toHaveLength(0);
+    await speech(101, 2);
     expect(f.sessions).toHaveLength(1);
-    expect(f.sessions[0].frames).toHaveLength(1);
     expect(log.info).toHaveBeenCalledWith(expect.stringContaining("dictation pcm: first frame"));
     start(102); expect(wire.sent.at(-1)).toEqual({ type: "busy", id: 102 });
   });
@@ -159,43 +166,26 @@ describe("production Dictation / phone receiver startup ownership", () => {
     f.settings.asrBaseUrl = ""; start(); await settled();
     expect(wire.sent).toContainEqual(expect.objectContaining({ type: "status", id: 101, state: "error", captureSource: "phone" }));
     expect(d.isBusy()).toBe(false);
-    f.settings.asrBaseUrl = "https://example.test"; start(102); await settled(); pcm(102); await settled();
-    expect(f.sessions.at(-1)?.frames).toHaveLength(1);
+    f.settings.asrBaseUrl = "https://example.test"; start(102); await settled(); await speech(102);
   });
   it.each(["cancel", "disconnect"])("releases the owning connection on %s and accepts the next id", async reason => {
     start(); pcm(); await settled();
     if (reason === "cancel") control({ type: "cancel", id: 101 });
     else { control({ type: "peer", connected: false }); control({ type: "peer", connected: true }); }
     await settled(); expect(cancel).toHaveBeenCalledOnce(); expect(d.isBusy()).toBe(false);
-    start(102); control({ type: "cancel", id: 101 }); pcm(101); pcm(102); await settled();
-    expect(f.sessions.at(-1)?.frames).toHaveLength(1);
+    start(102); control({ type: "cancel", id: 101 }); pcm(101); await speech(102);
     expect(d.status()).toMatchObject({ state: "recording", captureSource: "phone" });
     expect(cancel).toHaveBeenCalledOnce();
   });
   it("preserves terminal status for a real desktop cancellation after recording starts", async () => {
     start(); pcm(); await settled(); d.cancel();
     expect(wire.sent).toContainEqual(expect.objectContaining({ type: "status", id: 101, state: "idle" }));
-    start(102); pcm(102); await settled(); expect(f.sessions.at(-1)?.frames).toHaveLength(1);
+    start(102); await speech(102);
   });
 });
 
 
-describe("mobile capture settings isolation", () => {
-  const settings = { quietMode: true, quietEchoCancellation: true } as Settings;
-  it("defaults LAN phones to all audio effects off and 0 dB without changing hidden public settings", () => {
-    expect(remoteCaptureConfig(settings, true)).toEqual({ quietMode: true, comparisonPreset: "optimized",
-      echoCancellation: false, noiseSuppression: false, autoGainControl: false, processing: "highpass-fixed", fixedGainDb: 0 });
-    expect(remoteCaptureConfig(settings, false)).toEqual({ quietMode: true, echoCancellation: true });
-    expect(settings).toEqual({ quietMode: true, quietEchoCancellation: true });
-  });
-  it("keeps A on legacy audio, switches only effects in B, and keeps C custom settings scoped to C", () => {
-    const phoneCapture = { echoCancellation: true, noiseSuppression: true, autoGainControl: true,
-      processing: "raw", fixedGainDb: 12 } as const;
-    const config = (comparisonPreset: "legacy" | "effects-off" | "optimized") =>
-      remoteCaptureConfig({ ...settings, phoneCapture: { ...phoneCapture, comparisonPreset } }, true);
-    expect(config("legacy")).toEqual({ quietMode: true, comparisonPreset: "legacy", echoCancellation: true });
-    expect(config("effects-off")).toEqual({ quietMode: true, comparisonPreset: "effects-off",
-      echoCancellation: false, noiseSuppression: false, autoGainControl: false });
-    expect(config("optimized")).toEqual({ quietMode: true, ...phoneCapture, comparisonPreset: "optimized" });
-  });
+it("uses the same v2 raw policy on the hidden relay without LAN diagnosis permissions", () => {
+  control({ type: "peer", connected: false }); control({ type: "peer", connected: true });
+  expect(wire.sent).toContainEqual({ type: "config", protocol: 2, capturePolicy: "raw-pcm", quietMode: true, ...requested });
 });

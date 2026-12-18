@@ -21,11 +21,13 @@ const { phonePage } = phoneModule.exports;
 const PRODUCTION = 0x32505351, RAW = 0x31505351;
 const ORIGIN = 'https://192.168.1.5:8443', TOKEN = 'a'.repeat(32), EPOCH = 's1-test';
 const UA = 'Mozilla/5.0 (Linux; Android 15; REA-AN00 Build/HONOR; wv) AppleWebKit/537.36 Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36';
-const TRACK = { sampleRate: 48000, channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: false, deviceId: 'legacy-id', groupId: 'legacy-group' };
+const TRACK = { sampleRate: 48000, channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false, deviceId: 'legacy-id', groupId: 'legacy-group' };
 const WAVE = [-1.2, -0.5, 0, 0.5, 1.2];
 const QUANTIZED = [-32768, -16384, 0, 16384, 32767];
 
-function fixture({ lan = true, native = false, ua = UA, permission, deviceRate = 48000, metadata } = {}) {
+const requested = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+function fixture({ lan = true, native = false, ua = UA, permission, deviceRate = 16000, metadata, actual = TRACK } = {}) {
+  let stopped = false, closed = false;
   const wire = [], contexts = [], constraints = [], elements = new Map();
   const tasks = [], blobs = new Map(), fromNative = [];
   let processor, worklet, socket, rawAttempts = 0, buffered = 0, rejectRaw = false;
@@ -72,13 +74,13 @@ function fixture({ lan = true, native = false, ua = UA, permission, deviceRate =
       this.audioWorklet = { addModule: async url => { context.sampleRate = this.sampleRate; return vm.runInContext('(() => {\n' + blobs.get(url) + '\n})();', context, { filename: 'capture-worklet.js' }); } };
     }
     async resume() { this.state = 'running'; }
-    async close() { this.state = 'closed'; }
+    async close() { closed = true; this.state = 'closed'; }
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
   }
   const window = { __qingshuoAndroidDiagnosis: metadata, AudioContext, AudioWorkletNode: WorkletNode, isSecureContext: true, addEventListener() {} };
   const navigator = { userAgent: ua, language: 'en', mediaDevices: { async getUserMedia(options) {
     constraints.push(options); await permission;
-    const track = { muted: false, getSettings: () => TRACK, stop() {} };
+    const track = { muted: false, getSettings: () => actual, stop() { stopped = true; } };
     return { getAudioTracks: () => [track], getTracks: () => [track] };
   } } };
   const context = vm.createContext({ window, document, navigator, URL: Url, URLSearchParams,
@@ -114,8 +116,8 @@ function fixture({ lan = true, native = false, ua = UA, permission, deviceRate =
   const receive = m => native ? nativeEvent('message', { data: JSON.stringify(m), binary: false }) : socket.onmessage({ data: JSON.stringify(m) });
   const latest = type => wire.findLast(m => m.type === type);
   const click = () => elements.get('talk').listeners.click({ preventDefault() {} });
-  return { wire, contexts, constraints, fromNative, latest, receive,
-    config: options => receive({ type: 'config', protocol: 2, quietMode: true, echoCancellation: true, ...options }),
+  return { wire, contexts, constraints, fromNative, latest, receive, html, elements, released: () => stopped && closed,
+    config: options => receive({ type: 'config', protocol: 2, capturePolicy: 'raw-pcm', ...requested, ...options }),
     click,
     ready: async () => { await new Promise(setImmediate); pump(); },
     accept: id => receive({ type: 'accepted', id: id ?? latest('start').id }),
@@ -188,10 +190,10 @@ test('start distinguishes requested constraints, track settings, and actual 16 k
   assert.deepEqual(start.trackSettings, TRACK);
   assert.equal(start.diagnosisStage1Source, 'pre-worklet');
   assert.equal(start.sampleRate, 16000);
-  assert.equal(start.contextSampleRate, f.contexts[0].sampleRate);
-  assert.deepEqual(plain(f.contexts), [{ sampleRate: 16000, latencyHint: 'interactive' }]);
-  assert.deepEqual(start.requested, { echoCancellation: true, noiseSuppression: false, autoGainControl: false });
-  assert.deepEqual(plain(f.constraints), [{ audio: { channelCount: { ideal: 1 }, sampleRate: { ideal: 16000 }, ...start.requested }, video: false }]);
+  assert.equal(start.contextSampleRate, 16000);
+  assert.deepEqual(plain(f.contexts), [{ latencyHint: 'interactive' }]);
+  assert.deepEqual(start.requested, requested);
+  assert.deepEqual(plain(f.constraints), [{ audio: { channelCount: { ideal: 1 }, ...requested }, video: false }]);
 });
 
 test('reduced UA does not fabricate Android/model/WebView; UA is printable and bounded', async () => {
@@ -329,31 +331,54 @@ test('Android JS bridge forwards both magics unchanged within its limits, on one
     .reduce((n, m) => n + (m.binary ? Buffer.from(m.data, 'base64').length : Buffer.byteLength(m.data)), 0));
 });
 
-const optimized = { comparisonPreset: 'optimized', echoCancellation: false, noiseSuppression: false,
-  autoGainControl: false, processing: 'highpass-fixed', fixedGainDb: 0 };
-
-test('A/B/C sends the configured effects and reports actual WebView constraints separately', async () => {
-  for (const [config, effects, rate] of [
-    [{ comparisonPreset: 'legacy' }, [true, false, false], 16000],
-    [{ comparisonPreset: 'effects-off', echoCancellation: false, noiseSuppression: false, autoGainControl: false }, [false, false, false], 16000],
-    [optimized, [false, false, false], 48000],
-  ]) {
-    const f = fixture(); await record(f, config); f.feed(rate / 25); f.accept();
-    const start = f.latest('start'), audio = f.constraints[0].audio;
-    assert.deepEqual(['echoCancellation', 'noiseSuppression', 'autoGainControl'].map(k => audio[k]), effects);
-    assert.equal(audio.sampleRate?.ideal, rate === 16000 ? 16000 : undefined);
-    assert.equal(f.contexts[0].sampleRate, rate === 16000 ? 16000 : undefined);
-    assert.equal(start.comparisonPreset, config.comparisonPreset);
-    assert.equal(start.contextSampleRate, rate);
-    assert.equal(start.trackSettings.echoCancellation, true);
-    assert.equal(start.sampleRate, 16000);
-    assert.equal(f.finish().samples, 640);
+test('LAN and relay use raw constraints at the default context rate and ignore legacy controls', async () => {
+  for (const lan of [true, false]) {
+    const f = fixture({ lan, deviceRate: 48000, actual: { channelCount: 1 } });
+    await record(f, { quietMode: false, comparisonPreset: 'legacy', processing: 'highpass-fixed', fixedGainDb: 30, diagnosisAudio: true });
+    f.feed(1920); f.accept();
+    assert.deepEqual(plain(f.constraints[0].audio), { channelCount: { ideal: 1 }, ...requested });
+    assert.deepEqual(plain(f.contexts[0]), { latencyHint: 'interactive' });
+    const start = f.latest('start');
+    assert.equal(start.capturePolicy, 'raw-pcm');
+    assert.deepEqual(start.requested, requested);
+    assert.deepEqual(start.trackSettings, { channelCount: 1 });
+    assert.equal(start.contextSampleRate, 48000); assert.equal(start.sampleRate, 16000);
+    for (const field of ['quietMode', 'comparisonPreset', 'processing', 'fixedGainDb']) assert(!(field in start));
+    assert.doesNotMatch(f.html, /quietMode|comparisonPreset|fixedGainDb|aecOn|aecOff|modeWaiting/);
+    assert.match(f.html, /Your phone captures sound/);
+    f.finish(); if (!lan) assert.equal(f.rawAttempts(), 0);
   }
 });
 
-test('optimized native-rate tap and 16 kHz production preserve independent sample counts and tails', async () => {
+test('old desktops and inconsistent policies cannot start or silently select a preset', async () => {
+  for (const bad of [{ capturePolicy: undefined, quietMode: true }, { noiseSuppression: true }, { autoGainControl: undefined }, { echoCancellation: true }]) {
+    const f = fixture(); f.config(bad); await f.ready();
+    assert.match(f.elements.get('state').textContent, /Update your desktop app/);
+    assert.equal(f.elements.get('talk').disabled, true);
+    assert.equal(f.constraints.length, 0);
+  }
+});
+
+test('reported effects cancel before transmission and release microphone and context', async () => {
+  for (const [effect, value] of [...Object.keys(requested).map(name => [name, true]), ['echoCancellation', 'remote-only'], ['autoGainControl', 'all']]) {
+    const f = fixture({ actual: { [effect]: value, deviceId: 'private-id' } }); await record(f);
+    const error = f.elements.get('state').textContent;
+    assert.ok(error.includes(effect + '=' + JSON.stringify(value)));
+    assert.ok(!error.includes('private-id'));
+    assert.equal(f.latest('start'), undefined); assert.equal(f.released(), true);
+  }
+});
+
+test('unsupported AudioContext rates fail before microphone permission', async () => {
+  for (const deviceRate of [15999, 48000.5, 384001]) {
+    const f = fixture({ deviceRate }); await record(f);
+    assert.equal(f.constraints.length, 0); assert.match(f.elements.get('state').textContent, /384 kHz/);
+  }
+});
+
+test('native-rate tap and 16 kHz production preserve independent sample counts and tails', async t => {
   for (const rate of [16000, 44100, 48000]) {
-    const f = fixture({ deviceRate: rate }); await record(f, { ...optimized, diagnosisAudio: true });
+    const f = fixture({ deviceRate: rate }); await record(f, { diagnosisAudio: true });
     const n = rate / 25 + 43;
     f.feed(rate / 25); f.accept(); f.feed(43);
     const stop = f.finish();
@@ -363,11 +388,13 @@ test('optimized native-rate tap and 16 kHz production preserve independent sampl
     for (const [i, packet] of packets(f, PRODUCTION).entries()) checkPacket(packet, PRODUCTION, stop.id, i + 1, i < 2 ? 320 : expected - 640);
     for (const [i, packet] of packets(f, RAW).entries()) checkPacket(packet, RAW, stop.id, i, i < 2 ? rawChunk : 43);
     assert.equal(kinds(f).at(-1), 'stop');
+    assert.equal(stop.frames, 3); assert.equal(packets(f, PRODUCTION).length, 3); assert.equal(packets(f, RAW).length, 3);
+    t.diagnostic(`${rate} Hz: input=${n}, raw tail=43, PCM16=${expected}, packets=2x320+${expected - 640}, complete`);
   }
 });
 
 test('Android host device metadata wins field by field with UA fallback for invalid values', async () => {
   const f = fixture({ native: true, metadata: { deviceModel: ' 荣耀 90 Pro ', androidVersion: 99, webViewVersion: '141.1234.5678.90' } });
-  await record(f, optimized); f.feed(1200);
+  await record(f); f.feed(1200);
   assert.deepEqual(f.latest('start').diagnosisDevice, { userAgent: UA, model: '荣耀 90 Pro', androidVersion: '15', webViewVersion: '141.1234.5678.90' });
 });

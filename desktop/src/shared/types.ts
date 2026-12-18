@@ -12,15 +12,6 @@ export type UiLanguage = "system" | "zh-CN" | "zh-TW" | "en" | "ja" | "ko";
 export type AsrProvider = "doubao" | "seed-asr" | "openai" | "chatgpt" | "local";
 
 export type PhoneCapturePreset = "legacy" | "effects-off" | "optimized";
-export type PhoneCaptureProcessing = "raw" | "highpass" | "highpass-fixed" | "highpass-gain";
-export interface PhoneCaptureSettings {
-  echoCancellation: boolean;
-  noiseSuppression: boolean;
-  autoGainControl: boolean;
-  processing: PhoneCaptureProcessing;
-  fixedGainDb: number;
-  comparisonPreset: PhoneCapturePreset;
-}
 
 export interface Settings {
   /** 长按说话热键，例如 "RightCtrl" */
@@ -47,16 +38,15 @@ export interface Settings {
   /** 开机自启时不弹主窗口，直接进托盘 */
   startMinimized: boolean;
   muteWhileRecording: boolean;
-  /** 首页轻声开关：保留气声输入，松手后增强并整句识别。 */
+  /** 旧窗口兼容字段，不决定当前听写处理。 */
   quietMode: boolean;
   quietEchoCancellation?: boolean;
-  phoneCapture?: PhoneCaptureSettings;
-  quietProcessing?: "raw" | "gain" | "highpass" | "highpass-gain" | "highpass-fixed";
-  /** Desktop-only fixed gain in dB; defaults to 16, independently of phoneCapture. */
+  quietProcessing?: "raw" | "gain" | "highpass" | "highpass-gain" | "highpass-fixed" | "adaptive";
+  /** Retired desktop fixed gain, retained for migration only. */
   quietFixedGainDb?: number;
   /** Desktop migration/explicit-choice flow completed and persisted; local-only state. */
   quietFixedGainMigrated?: boolean;
-  quietFallbackProcessing?: "raw" | "gain" | "highpass" | "highpass-gain" | "highpass-fixed";
+  quietFallbackProcessing?: "raw" | "gain" | "highpass" | "highpass-gain" | "highpass-fixed" | "adaptive";
   /** 麦克风设备 deviceId，空串表示系统默认 */
   micDeviceId: string;
   polishEnabled: boolean;
@@ -218,7 +208,7 @@ export interface HistoryItem {
   error?: string;
   audioFile?: string;
   quietMode?: boolean;
-  processing?: "raw" | "gain" | "highpass" | "highpass-gain" | "highpass-fixed";
+  processing?: "raw" | "gain" | "highpass" | "highpass-gain" | "highpass-fixed" | "adaptive";
   failureKind?: "empty" | "network" | "protocol" | "timeout" | "integrity";
   audioComplete?: boolean;
   audioSamples?: number;

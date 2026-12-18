@@ -94,11 +94,6 @@ export function AudioPreferencesSection({ value, onChange, remoteMic }: AudioPro
         )}
         {message && <p className="qs-audio-error" id={prefix + "-error"} role="alert">{message}</p>}
       </div>
-      <div className="qs-settings-row">
-        <span id={prefix + "-quiet-echo"}>轻声回声消除</span>
-        <button type="button" className="qs-audio-switch" role="switch" aria-checked={value.quietEchoCancellation !== false} aria-labelledby={prefix + "-quiet-echo"} aria-describedby={prefix + "-quiet-hint"} disabled={pending || needsStop} onClick={() => { void Promise.resolve(onChange({ ...value, quietEchoCancellation: value.quietEchoCancellation === false })).catch(() => undefined); }}><span /></button>
-      </div>
-      <p className="qs-audio-help" id={prefix + "-quiet-hint"}>只影响下一次轻声录音，默认开启。可分别在耳机和扬声器播放环境中对照效果，普通模式保持原设置。</p>
       {remoteMic !== undefined ? remoteMic : <RemoteAudioControls value={value} onChange={onChange} />}
     </section>
   );

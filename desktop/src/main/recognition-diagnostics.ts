@@ -3,8 +3,8 @@ import * as fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DESKTOP_QUIET_FIXED_GAIN_DB, enhanceQuietAudio, renderQuietAudio, streamsQuietAudio, type QuietProcessingMode } from "./quiet-audio";
-import { parsePhoneCaptureSettings } from "../shared/phone-capture-settings";
+import { DESKTOP_QUIET_FIXED_GAIN_DB, enhanceQuietAudio, renderQuietAudio } from "./quiet-audio";
+import { historicalPhonePreset, validFixedGainDb } from "../shared/phone-capture-settings";
 import { alignNativePcm, levels, matchesWav, MAX_NATIVE_RATE, MIN_NATIVE_RATE, PCM_RATE, stageMetrics, validWav, wav, WAV_HEADER_BYTES } from "./diagnosis-phone-audio";
 import { DIAGNOSIS_LIMITS as LIMITS, DIAGNOSIS_PROCESSING as MODES, DIAGNOSIS_LEGACY_PROCESSING as LEGACY_MODES, DIAGNOSIS_CAPTURE_ISSUES as ISSUES, DIAGNOSIS_PHONE_STAGES as STAGES } from "../shared/recognition-diagnostics";
 import type {
@@ -51,20 +51,19 @@ function identifier(value: unknown): string {
   }
   return value;
 }
-function settings(value: unknown, source: DiagnosisRecord["source"]): DiagnosisSettings {
+function settings(value: unknown, source: DiagnosisRecord["source"], reopening = false): DiagnosisSettings {
   if (!object(value) || typeof value.quietMode !== "boolean" || typeof value.echoCancellation !== "boolean") {
     fail("INVALID_SETTINGS", "诊断采音设置无效。");
   }
   const recordedProcessing = identifier(value.processing);
-  const processing = source === "phone" && !value.quietMode ? "raw" : recordedProcessing;
-  const { comparisonPreset, fixedGainDb } = source === "phone"
-    ? parsePhoneCaptureSettings({ comparisonPreset: value.comparisonPreset, fixedGainDb: value.fixedGainDb }).patch : {};
+  const processing = source === "desktop" && !reopening ? "adaptive" : source === "phone" && !value.quietMode ? "raw" : recordedProcessing;
+  const comparisonPreset = source === "phone" ? historicalPhonePreset(value.comparisonPreset) : undefined;
+  const fixedGainDb = validFixedGainDb(value.fixedGainDb) ? value.fixedGainDb : undefined;
   return { quietMode: value.quietMode, echoCancellation: value.echoCancellation,
     processing, provider: identifier(value.provider), model: identifier(value.model),
     ...(comparisonPreset ? { comparisonPreset } : {}),
     ...(value.quietMode && processing === "highpass-fixed"
-      ? source === "desktop" ? { fixedGainDb: typeof value.fixedGainDb === "number" && Number.isFinite(value.fixedGainDb) && value.fixedGainDb >= 0 && value.fixedGainDb <= 30
-          ? value.fixedGainDb : DESKTOP_QUIET_FIXED_GAIN_DB }
+      ? source === "desktop" ? { fixedGainDb: fixedGainDb ?? DESKTOP_QUIET_FIXED_GAIN_DB }
         : comparisonPreset === "optimized" && fixedGainDb !== undefined ? { fixedGainDb } : {}
       : {}),
   };
@@ -421,7 +420,7 @@ export function createRecognitionDiagnostics(rootDir: string): RecognitionDiagno
       }
       const result: StoredRecord = { schemaVersion: 1, id, createdAt: value.createdAt, source: value.source,
         durationMs: value.sampleCount / 16, sampleRate: 16000, bitsPerSample: 16, channels: 1, sampleCount: value.sampleCount,
-        settings: settings(value.settings, value.source), capture: capture(value.capture), levels: storedLevels, transcripts, expectedText, totalBytes: 0 };
+        settings: settings(value.settings, value.source, true), capture: capture(value.capture), levels: storedLevels, transcripts, expectedText, totalBytes: 0 };
       loadPhone(value.phone, value.phoneFiles, result);
       return result;
     } catch { fail("CORRUPT_RECORD", "诊断记录信息已损坏，可删除后重新采集。"); }
@@ -541,8 +540,7 @@ export function createRecognitionDiagnostics(rootDir: string): RecognitionDiagno
             await fs.writeFile(join(dir, `${mode}.wav`), wav(enhanced.frames, samples), { flag: "wx", mode: 0o600 });
           }
           if (source === "desktop") {
-            // Keep an explicit legacy-adaptive streaming comparison even after switching
-            // the live desktop default to fixed gain. Includes the production tail flush.
+            // Keep the legacy comparison track alongside the adaptive live replica.
             const adaptive = renderQuietAudio(frames, "highpass-gain", true);
             const rawLevels = record.levels.raw;
             const adaptiveLevels = levels(adaptive.frames, 0);
@@ -550,14 +548,10 @@ export function createRecognitionDiagnostics(rootDir: string): RecognitionDiagno
               ? 20 * Math.log10(adaptiveLevels.rms / rawLevels.rms) : 0;
             record.levels["highpass-gain-streaming"] = adaptiveLevels;
             await fs.writeFile(join(dir, "highpass-gain-streaming.wav"), wav(adaptive.frames, samples), { flag: "wx", mode: 0o600 });
-            const mode = safeSettings.quietMode ? safeSettings.processing : "raw";
-            if (!["raw", "gain", "highpass", "highpass-gain", "highpass-fixed"].includes(mode)) {
-              fail("INVALID_SETTINGS", "无法复刻此电脑音频处理方式。");
-            }
-            // Reuse the exact production renderer. Streaming providers use QuietAudioProcessor;
-            // buffered providers keep their production utterance gain. Fixed gain always streams.
-            const replica = renderQuietAudio(frames, mode as QuietProcessingMode,
-              streamsQuietAudio(safeSettings.provider), safeSettings.fixedGainDb);
+            const mode = "adaptive";
+            // Desktop product captures always replay the adaptive production path. Legacy modes
+            // remain available in the separate comparison tracks above.
+            const replica = renderQuietAudio(frames, mode, true);
             record.levels["stream-replica"] = levels(replica.frames, replica.gainDb);
             await fs.writeFile(join(dir, "stream-replica.wav"), wav(replica.frames, samples), { flag: "wx", mode: 0o600 });
           }

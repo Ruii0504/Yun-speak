@@ -1,14 +1,14 @@
 import { getT, type Translator } from "../i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type SyntheticEvent } from "react";
 import { ArrowLeft, AudioLines, RefreshCw } from "lucide-react";
-import type { PhoneCaptureSettings, Settings } from "../../../shared/types";
+import type { Settings } from "../../../shared/types";
 import { DICTATION_TIMING_LIMIT, dictationTotalMs, recentDictationTimings, summarizeDictationTimings, type DictationTimingRecord } from "../../../shared/dictation-timing";
 import { DictationTimingRefresh, formatDictationMs } from "../lib/dictationTiming";
 import { DIAGNOSIS_LIMITS, DIAGNOSIS_PROCESSING, type DiagnosisPhoneStage, type DiagnosisProcessing, type DiagnosisRecognitionVariant, type DiagnosisRecord, type DiagnosisSummary, type DiagnosisTranscript } from "../../../shared/recognition-diagnostics";
 import { DIAGNOSIS_WAV_MAX_BYTES, DiagnosisPlayback, type DiagnosisWavClip } from "../lib/diagnosisPlayback";
 import { diagnosisApi, diagnosisHistory, diagnosisPhoneApi } from "../lib/diagnosisApi";
 import { diagnosisTrackCopy } from "../lib/diagnosisCopy";
-import { DiagnosisPhoneCaptureControls, DiagnosisPhonePanel, PHONE_STAGE_LABELS, phoneCaptureSaved, readPhoneCapture, type DiagnosisReference } from "./DiagnosisPhonePanel";
+import { DiagnosisPhonePanel, PHONE_STAGE_LABELS, type DiagnosisReference } from "./DiagnosisPhonePanel";
 import { RECOGNITION_PROVIDERS, recognitionCredentialError, redactRecognitionError } from "../lib/recognitionConfig";
 import { useConfirm } from "../lib/useConfirm";
 import "./settings/settings-prototype.css";
@@ -88,12 +88,11 @@ export function DictationTimings({ records, loaded, error, t = getT("zh-CN", "zh
   </section>;
 }
 
-export function Diagnosis({ active, recording, settingsSaving = false, settings, goHome, goSettings, onBusyChange, onCaptureStatus, onSavePhoneCapture }: {
+export function Diagnosis({ active, recording, settingsSaving = false, settings, goHome, goSettings, onBusyChange, onCaptureStatus }: {
   active: boolean;
   recording: boolean;
   settingsSaving?: boolean;
   settings: Settings;
-  onSavePhoneCapture?: (patch: { phoneCapture: PhoneCaptureSettings }) => Promise<Settings>;
   goHome: () => void;
   goSettings: () => void;
   onBusyChange: (busy: boolean) => void;
@@ -112,7 +111,6 @@ export function Diagnosis({ active, recording, settingsSaving = false, settings,
   const [audio, setAudio] = useState<Partial<Record<DiagnosisProcessing, string>>>({});
   const [rawPhoneAudio, setRawPhoneAudio] = useState(false);
   const [phoneDiagnosisReady, setPhoneDiagnosisReady] = useState(false);
-  const [phoneCaptureError, setPhoneCaptureError] = useState("");
   const [stageAudio, setStageAudio] = useState<Partial<Record<DiagnosisPhoneStage, DiagnosisWavClip>>>({});
   const [reference, setReference] = useState<DiagnosisReference | null>(null);
   const [busy, setBusy] = useState("");
@@ -130,14 +128,6 @@ export function Diagnosis({ active, recording, settingsSaving = false, settings,
   const playback = useRef(new DiagnosisPlayback());
   const deletion = useConfirm<string>();
   const blocked = recording || settingsSaving || Boolean(capture?.source) || Boolean(busy);
-  const phoneSettingsLocked = !active || blocked || !capture || capture.armed || !onSavePhoneCapture;
-  const phoneSettingsStatus = !onSavePhoneCapture ? t("diagnosis.legacy.phoneSettingsUnavailable")
-    : capture?.armed || capture?.source ? t("diagnosis.legacy.phoneSettingsCaptureLocked")
-    : recording ? t("diagnosis.legacy.recordingLocked")
-    : !capture ? t("diagnosis.legacy.refreshStatus")
-    : busy || settingsSaving ? t("diagnosis.legacy.operationLocked")
-    : !settings.phoneCapture ? t("diagnosis.legacy.phoneSettingsDefault")
-    : t("diagnosis.legacy.phoneSettingsSaved");
   const credentialError = recognitionCredentialError(settings);
   const currentModel = RECOGNITION_PROVIDERS.find(provider => provider.value === settings.asrProvider)?.label ?? settings.asrProvider;
 
@@ -150,7 +140,7 @@ export function Diagnosis({ active, recording, settingsSaving = false, settings,
   }, []);
   useLayoutEffect(() => {
     if (!active || recording || capture?.source) releaseAudio();
-    if (!active) { setReference(null); setRawPhoneAudio(false); setPhoneCaptureError(""); }
+    if (!active) { setReference(null); setRawPhoneAudio(false); }
   }, [active, recording, capture?.source, releaseAudio]);
   // Layout cleanup still has access to the mounted media elements.
   useLayoutEffect(() => () => { playback.current.release(audioContainer.current?.querySelectorAll("audio") ?? []); }, []);
@@ -233,25 +223,6 @@ export function Diagnosis({ active, recording, settingsSaving = false, settings,
     try { await action(); }
     catch (cause) { reportError(cause, requestSettings); }
     finally { pending.current = false; if (mounted.current) setBusy(""); onBusyChange(false); }
-  }
-
-  function savePhoneCapture(change: Partial<PhoneCaptureSettings>) {
-    const status = captureRef.current;
-    if (!onSavePhoneCapture || !current.current.active || !status || status.armed || status.source) return;
-    const snapshot = current.current.settings;
-    const previous = readPhoneCapture(snapshot);
-    if (previous.comparisonPreset !== "optimized" && change.comparisonPreset === undefined) return;
-    const next = { ...previous, ...change };
-    void run("phone-settings", async () => {
-      setPhoneCaptureError("");
-      try {
-        const saved = await onSavePhoneCapture({ phoneCapture: next });
-        if (!phoneCaptureSaved(saved, next)) throw new Error(t("diagnosis.legacy.phoneSettingsUnconfirmed"));
-      } catch (cause) {
-        if (mounted.current && current.current.active) setPhoneCaptureError(redactRecognitionError(
-          cause instanceof Error ? cause.message : t("diagnosis.legacy.phoneSettingsFailed"), snapshot, current.current.settings));
-      }
-    });
   }
 
   async function updateRecord(next: DiagnosisRecord, snapshot: Settings) {
@@ -401,8 +372,6 @@ export function Diagnosis({ active, recording, settingsSaving = false, settings,
   return <div className="qs-settings-page qs-diagnosis">
     <div className="qs-diagnosis-heading"><h1>{t("diagnosis.legacy.pageTitle")}</h1><button type="button" className="qs-settings-button" onClick={goHome}><ArrowLeft size={15} aria-hidden="true" />{t("diagnosis.legacy.backHome")}</button></div>
     <div className="qs-settings-sections">
-      <DiagnosisPhoneCaptureControls config={readPhoneCapture(settings)} disabled={phoneSettingsLocked} saving={busy === "phone-settings"}
-        status={phoneSettingsStatus} error={phoneCaptureError} onChange={savePhoneCapture} />
       <section className="qs-settings-section" aria-labelledby="diagnosis-capture-heading">
         <h2 id="diagnosis-capture-heading" className="qs-settings-section-heading"><AudioLines size={20} aria-hidden="true" />{t("diagnosis.legacy.captureTitle")}</h2>
         <p className="qs-diagnosis-copy">{t("diagnosis.legacy.captureHelp")}</p>
@@ -411,7 +380,7 @@ export function Diagnosis({ active, recording, settingsSaving = false, settings,
         <label className="qs-diagnosis-opt-in"><input type="checkbox" checked={rawPhoneAudio} onChange={event => setRawPhoneAudio(event.currentTarget.checked)} disabled={blocked || !phoneDiagnosisReady || capture?.armed} aria-describedby="diagnosis-raw-notice" />{t("diagnosis.legacy.rawOptIn")}</label>
         <p className="qs-diagnosis-copy" id="diagnosis-raw-notice">{t("diagnosis.legacy.rawPrivacyPrefix")}{DIAGNOSIS_LIMITS.maxPhoneRawSeconds}{t("diagnosis.legacy.rawPrivacySuffix")}</p>
         <p className="qs-diagnosis-state" role="status">{capture?.source ? t("diagnosis.legacy.capturingPrefix") + (capture.source === "phone" ? t("diagnosis.legacy.phone") : t("diagnosis.legacy.desktop")) + t("diagnosis.legacy.capturingSuffix") : capture?.armed ? t("diagnosis.legacy.captureWaiting") : capture ? t("diagnosis.legacy.captureIdle") : t("diagnosis.legacy.refreshStatusPrompt")}</p>
-        {recording && busy !== "phone-settings" && <p className="qs-diagnosis-copy" role="status">{t("diagnosis.legacy.recordingStatus")}</p>}
+        {recording && <p className="qs-diagnosis-copy" role="status">{t("diagnosis.legacy.recordingStatus")}</p>}
         <div className="qs-diagnosis-actions">
           <button type="button" className="qs-settings-button qs-settings-button--primary" onClick={arm} disabled={blocked || !capture || capture.armed}>{busy === "arm" ? t("diagnosis.legacy.preparing") : t("diagnosis.legacy.captureTitle")}</button>
           <button type="button" className="qs-settings-button" onClick={disarm} disabled={blocked || !capture?.armed}>{busy === "disarm" ? t("diagnosis.legacy.cancelling") : t("diagnosis.legacy.cancelWait")}</button>
@@ -435,16 +404,18 @@ export function Diagnosis({ active, recording, settingsSaving = false, settings,
             <div className="qs-diagnosis-actions"><button type="button" className="qs-settings-button" onClick={exportRecord} disabled={blocked}>{busy === "export" ? t("diagnosis.legacy.exporting") : t("diagnosis.export.fixed")}</button>
               <button type="button" className="qs-settings-button" onClick={pickExportDirectory} disabled={blocked}>{t("diagnosis.export.change")}</button></div>
           </>}
-          {record.source === "phone" && <DiagnosisPhonePanel key={record.id} record={record} stageAudio={stageAudio} reference={reference}
+          {record.source === "phone" && <DiagnosisPhonePanel t={t} key={record.id} record={record} stageAudio={stageAudio} reference={reference}
             blocked={blocked} showPlayers={active && !recording && !capture?.source} canLoad={phoneDiagnosisReady} busy={busy}
             onLoad={loadStages} onImport={importReference} onClear={() => setReference(null)} onPlay={onPlay} onPlaybackError={onPlaybackError} />}
-          <p className="qs-diagnosis-copy">{t("diagnosis.legacy.captureSettingsPrefix")}{record.settings.quietMode ? t("diagnosis.legacy.enabled") : t("diagnosis.legacy.disabled")}{t("diagnosis.legacy.echoCancellationPrefix")}{record.settings.echoCancellation ? t("diagnosis.legacy.enabled") : t("diagnosis.legacy.disabled")}{t("diagnosis.legacy.captureProcessingPrefix")}{record.settings.processing}{t("diagnosis.legacy.captureProviderPrefix")}{record.settings.provider}{t("diagnosis.legacy.captureModelPrefix")}{record.settings.model || t("diagnosis.legacy.defaultValue")}</p>
+          <p className="qs-diagnosis-copy">
+            {record.settings.processing === "adaptive" ? t("diagnosis.adaptiveProcessing") : <>{t("diagnosis.legacy.captureSettingsPrefix")}{record.settings.quietMode ? t("diagnosis.legacy.enabled") : t("diagnosis.legacy.disabled")}{t("diagnosis.legacy.echoCancellationPrefix")}{record.settings.echoCancellation ? t("diagnosis.legacy.enabled") : t("diagnosis.legacy.disabled")}{t("diagnosis.legacy.captureProcessingPrefix")}{record.settings.processing}</>}
+            {t("diagnosis.legacy.captureProviderPrefix")}{record.settings.provider}{t("diagnosis.legacy.captureModelPrefix")}{record.settings.model || t("diagnosis.legacy.defaultValue")}</p>
           <p className="qs-diagnosis-copy">{t("diagnosis.legacy.currentProviderPrefix")}{currentModel}{settings.asrProvider === "openai" ? t("diagnosis.legacy.separator") + settings.asrModel : ""}{t("diagnosis.legacy.recognitionHelp")}</p>
           {capture?.armed && <p className="qs-diagnosis-copy" role="status">{t("diagnosis.legacy.armedRecognitionLocked")}</p>}
           {credentialError && <p className="qs-settings-error" role="status">{credentialError} <button type="button" className="qs-settings-button" onClick={goSettings}>{t("diagnosis.legacy.configureProvider")}</button></p>}
           {record.phone?.stages.stage4 && <article className="qs-diagnosis-variant" aria-labelledby="diagnosis-post-quiet">
-            <h3 id="diagnosis-post-quiet">{t("diagnosis.legacy.profileTitle")}</h3>
-            <p className="qs-diagnosis-copy">{t("diagnosis.legacy.profileHelp")}</p>
+            <h3 id="diagnosis-post-quiet">{t(record.settings.processing === "adaptive" ? "diagnosis.adaptivePlayback" : "diagnosis.legacy.profileTitle")}</h3>
+            <p className="qs-diagnosis-copy">{t(record.settings.processing === "adaptive" ? "diagnosis.adaptivePlaybackHelp" : "diagnosis.legacy.profileHelp")}</p>
             <div className="qs-diagnosis-actions"><button type="button" className="qs-settings-button" disabled={blocked || Boolean(credentialError) || capture?.armed} onClick={() => recognize("post-quiet")} aria-describedby="diagnosis-upload-notice">{busy === "recognize-post-quiet" ? t("diagnosis.legacy.recognizing") : t("diagnosis.legacy.recognizeProfile")}</button></div>
             <TranscriptResult result={record.phone.profileTranscript} settings={settings} />
           </article>}

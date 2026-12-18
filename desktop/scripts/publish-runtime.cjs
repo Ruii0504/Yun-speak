@@ -21,8 +21,7 @@ function publishRuntime({ brand, appPath, relativeExe, switchRuntime, writeShort
     oldJunction = fs.realpathSync(appPath);
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const voice = path.dirname(appPath);
-  const links = ['轻说.lnk', '轻说-上一版.lnk', '轻说-上上版.lnk'].map(name => path.join(voice, name));
-  links.push(path.join(brand, '轻说.lnk'));
+  const links = [path.join(voice, '轻说.lnk'), path.join(brand, '轻说.lnk')];
   const shortcuts = links.map(file => ({ ...snapshotFile(file), target: fs.existsSync(file) ? readTarget(file) : null }));
   const metadata = snapshotFile(path.join(brand, 'shortcuts.json'));
   const previous = oldJunction || (oldPointer.bytes ? oldPointer.bytes.toString('utf8').trim() : '(无上一版本)');
@@ -31,6 +30,26 @@ function publishRuntime({ brand, appPath, relativeExe, switchRuntime, writeShort
     fs.writeFileSync(pointer, relativeExe + '\n');
     switchRuntime(relativeExe.split(/[\\/]/)[0]);
     writeShortcuts();
+    // Read back the actual shell links inside the rollback boundary, before pruning.
+    const expected = fs.realpathSync.native(path.resolve(brand, relativeExe));
+    const stable = path.join(appPath, 'Qingshuo.exe');
+    const verify = (label, file) => {
+      if (!fs.statSync(file).isFile() || fs.realpathSync.native(file) !== expected) {
+        throw new Error('Published entry mismatch: ' + label);
+      }
+    };
+    verify(pointer, path.resolve(brand, fs.readFileSync(pointer, 'utf8').trim()));
+    verify('app', stable);
+    const entries = JSON.parse(fs.readFileSync(metadata.file, 'utf8'));
+    for (const link of links) {
+      const target = readTarget(link);
+      const rows = entries.filter(row => row.shortcut === link);
+      if (target !== stable || rows.length !== 1 || rows[0].target !== stable) {
+        throw new Error('Published shortcut mismatch: ' + link);
+      }
+      verify(link, target);
+    }
+    console.log('Verified published entries: ' + expected);
   } catch (error) {
     const failures = [];
     const attempt = action => { try { action(); } catch (failure) { failures.push(failure.message); } };
@@ -41,7 +60,7 @@ function publishRuntime({ brand, appPath, relativeExe, switchRuntime, writeShort
         current = fs.realpathSync(appPath);
       } catch (failure) { if (failure.code !== 'ENOENT') throw failure; }
       if (current !== oldJunction) {
-        if (current) fs.rmdirSync(appPath); // Only the validated junction entry, never recursive.
+        if (current) fs.unlinkSync(appPath); // Remove only the validated junction or POSIX symlink, never its target.
         if (oldJunction) fs.symlinkSync(oldJunction, appPath, 'junction');
       }
     });

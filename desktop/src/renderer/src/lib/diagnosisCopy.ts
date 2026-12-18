@@ -20,8 +20,9 @@ function gainLabel(t: Translator, processing: DiagnosisRecognitionVariant, captu
   if (mode === "raw") return t("diagnosis.gain.raw");
   if (mode === "highpass-fixed") return t("diagnosis.gain.fixed");
   if (mode === "highpass") return t("diagnosis.gain.highpass");
+  if (mode === "adaptive") return t("diagnosis.gain.finalHighpass");
   if (mode !== "gain" && mode !== "highpass-gain") return t("diagnosis.gain.unknown");
-  // Match streamsQuietAudio in main/quiet-audio; tested against that production predicate.
+  // Only historical processors varied their gain semantics by ASR provider.
   const streaming = captured.provider === "seed-asr" || captured.provider === "doubao";
   if (mode === "gain") return t(streaming ? "diagnosis.gain.finalInput" : "diagnosis.gain.utteranceInput");
   return t(streaming ? "diagnosis.gain.finalHighpass" : "diagnosis.gain.utteranceHighpass");
@@ -29,7 +30,7 @@ function gainLabel(t: Translator, processing: DiagnosisRecognitionVariant, captu
 
 /** UI copy only: never recompute gainDb, modify a recording, or change recognition settings. */
 export function diagnosisTrackCopy(t: Translator, processing: DiagnosisRecognitionVariant, captured: DiagnosisSettings) {
-  const title = t(TITLES[processing]);
+  const title = t(processing === "post-quiet" && captured.processing === "adaptive" ? "diagnosis.adaptivePlayback" : TITLES[processing]);
   const added = processing === "stream-replica" || processing === "highpass-gain-streaming";
   return {
     title,

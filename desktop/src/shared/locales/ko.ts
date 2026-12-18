@@ -2,6 +2,10 @@ import { diagnosisLegacyCopy, type LocaleDict } from "./zh-CN";
 
 export const ko: LocaleDict = {
   ...diagnosisLegacyCopy,
+  "diagnosis.adaptiveProcessing": "처리 방식: 적응형(adaptive)",
+  "diagnosis.adaptivePlayback": "컴퓨터 적응형 처리 재생",
+  "diagnosis.adaptivePlaybackHelp": "녹음 당시의 원본 오디오를 사용하여 컴퓨터에서 받아쓰기 처리 결과를 재현합니다.",
+  "diagnosis.historicalPreset": "이전 녹음 사전 설정",
   "diagnosis.streamReplica": "실제 인식 오디오 (처리 재현)",
   "diagnosis.listenTrack": "{{track}} 불러와서 재생",
   "diagnosis.playbackTrack": "{{track}} 재생",
@@ -67,11 +71,8 @@ export const ko: LocaleDict = {
   "nav.settings": "설정",
 
   "home.title": "{{key}} 를 누른 채 말하세요",
-  "home.quietModeSaveError": "작은 목소리 설정을 저장하지 못했습니다. 다시 시도하세요.",
-  "home.quietMode": "작은 목소리",
-  "home.quietModeHint": "작은 목소리나 속삭임에 사용하세요. 녹음을 마치면 텍스트를 한 번에 입력합니다.",
-  "home.quietModeOn": "켜짐",
-  "home.quietModeOff": "꺼짐",
+  "home.polishModeOn": "켜짐",
+  "home.polishModeOff": "꺼짐",
   "home.polishMode": "스마트 다듬기",
   "home.polishModeHint": "인식 후 구어체 표현과 문장 부호를 정리합니다. 꺼도 기본 텍스트 정리는 유지됩니다.",
   "home.polishModeSaveError": "스마트 다듬기 설정을 저장하지 못했습니다. 다시 시도하세요.",

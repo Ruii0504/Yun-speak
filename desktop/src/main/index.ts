@@ -265,7 +265,7 @@ const microphoneTest = new MicrophoneTestState({
     cancelRecorderRecycle();
     const settings = getSettings();
     return recorderRequestReply<void>("recorder:start", "recorder:ready", {
-      deviceId: settings.micDeviceId, quietMode: settings.quietMode, echoCancellation: settings.quietEchoCancellation,
+      deviceId: settings.micDeviceId, quietMode: true, echoCancellation: settings.quietEchoCancellation !== false,
     }, signal);
   },
   stop: () => !recorderWin || recorderWin.isDestroyed()
@@ -296,8 +296,8 @@ configureRemoteMic({
   diagnosisConsent: () => dictation.diagnosisConsent(),
   captureEvidence: value => dictation.remoteCaptureEvidence(value),
   start: (capture) => microphoneTest.runRecording(() => {
-    const starting = dictation.start(true, capture.profile);
-    dictation.remoteCaptureStarted(capture, capture.profile.comparisonPreset === "optimized");
+    const starting = dictation.start(true);
+    dictation.remoteCaptureStarted(capture);
     return starting;
   }),
   stop: () => microphoneTest.isTesting() ? Promise.resolve() : dictation.stop(),

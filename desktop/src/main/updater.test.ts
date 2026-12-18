@@ -23,7 +23,7 @@ vi.mock("./download", () => ({
 }));
 
 const REPOSITORY = "Ruii0504/Yun-speak";
-const RELEASE_API = `https://api.github.com/repos/${REPOSITORY}/releases/latest`;
+const RELEASE_API = `https://api.github.com/repos/${REPOSITORY}/releases?per_page=100`;
 const FILE_NAME = "Qingshuo-Setup-0.20.4.exe";
 const SHA256 = "a".repeat(64);
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -36,7 +36,7 @@ function release(fileName = FILE_NAME, digest: string | undefined = `sha256:${SH
   return { tag_name: tag, assets: [{ name: fileName, browser_download_url: `https://github.com/${REPOSITORY}/releases/download/${tag}/${fileName}`, size: 123, digest }] };
 }
 function respondWithRelease(value = release()): void {
-  fetcher.mockResolvedValue(new Response(JSON.stringify(value), { status: 200 }));
+  fetcher.mockResolvedValue(new Response(JSON.stringify([value]), { status: 200 }));
 }
 
 beforeEach(() => {
@@ -76,6 +76,51 @@ describe("latest release checks", () => {
     expect(fixtures.warn).not.toHaveBeenCalled();
     expect(fixtures.error).not.toHaveBeenCalled();
     expect(fetcher).toHaveBeenCalledExactlyOnceWith(RELEASE_API, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  });
+  it("selects the application installer alongside models-v1", async () => {
+    const fileName = "Qingshuo-Setup-1.0.0.exe";
+    const app = release(fileName, `sha256:${SHA256}`, "v1.0.0");
+    fetcher.mockResolvedValue(Response.json([{ tag_name: "models-v1" }, app]));
+    const updater = await import("./updater");
+    await expect(updater.latestReleaseTag()).resolves.toBe("v1.0.0");
+    await expect(updater.checkUpdate()).resolves.toMatchObject({ status: "available", info: { fileName, sha256: SHA256 } });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(RELEASE_API, expect.any(Object));
+  });
+  it.each([[], ["models-v1"], ["beta", "v3.0.0-rc.1", "1.2", "x9.0.0"]].map(tags => ({ tags })))(
+    "caches no update for a list without application releases: $tags", async ({ tags }) => {
+      fetcher.mockResolvedValue(Response.json(tags.map(tag_name => ({ tag_name }))));
+      const updater = await import("./updater");
+      await expect(updater.latestReleaseTag()).resolves.toBe("");
+      await expect(updater.checkUpdate()).resolves.toEqual({ status: "upToDate", tag: "" });
+      const notify = vi.fn();
+      updater.announceUpdateIfNewer(await updater.latestReleaseTag(), notify);
+      expect(notify).not.toHaveBeenCalled();
+      await updater.downloadUpdate();
+      expect(fixtures.downloadFile).not.toHaveBeenCalled();
+      expect(fixtures.warn).not.toHaveBeenCalled();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("takes the highest stable numeric version across pages, ignoring drafts and prereleases", async () => {
+    fetcher.mockResolvedValueOnce(Response.json([
+      { tag_name: "v2.9.10" }, { tag_name: "v9.0.0", draft: true }, { tag_name: "8.0.0", prerelease: true },
+    ], { headers: { Link: `<${RELEASE_API}&page=2>; rel="next", <${RELEASE_API}&page=2>; rel="last"` } }))
+      .mockResolvedValueOnce(Response.json([
+        { tag_name: "2.10.11" }, { tag_name: "v2.10.9" }, { tag_name: "v1.12.20" },
+      ], { headers: { Link: `<${RELEASE_API}>; rel="prev"` } }));
+    const updater = await import("./updater");
+    await expect(updater.latestReleaseTag()).resolves.toBe("2.10.11");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenLastCalledWith(`${RELEASE_API}&page=2`, expect.any(Object));
+  });
+  it("does not cache a partial list when pagination fails", async () => {
+    fetcher.mockResolvedValueOnce(Response.json([release()], { headers: { Link: `<${RELEASE_API}&page=2>; rel="next"` } }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json([]));
+    const updater = await import("./updater");
+    await expect(updater.checkUpdate()).resolves.toEqual({ status: "failed", error: "HTTP 503" });
+    await expect(updater.checkUpdate()).resolves.toEqual({ status: "upToDate", tag: "" });
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
   it("deduplicates simultaneous requests and shares a successful release", async () => {
     respondWithRelease();
@@ -197,7 +242,7 @@ describe("installer selection and integrity", () => {
     const value = release();
     delete value.assets[0]!.digest;
     value.assets.push({ name: "SHA256SUMS.txt", browser_download_url: `https://github.com/${REPOSITORY}/releases/download/v0.20.4/SHA256SUMS.txt`, size: 80, digest: undefined });
-    fetcher.mockResolvedValueOnce(new Response(JSON.stringify(value))).mockResolvedValueOnce(new Response(`${SHA256}  ${FILE_NAME}\n`));
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify([value]))).mockResolvedValueOnce(new Response(`${SHA256}  ${FILE_NAME}\n`));
     const updater = await import("./updater");
     await expect(updater.checkUpdate()).resolves.toMatchObject({ status: "available", info: { sha256: SHA256 } });
     expect(fetcher).toHaveBeenCalledTimes(2);

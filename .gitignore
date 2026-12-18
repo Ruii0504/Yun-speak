@@ -6,6 +6,9 @@ desktop/release/
 desktop/build/brand/
 desktop/build/brand-out/
 desktop/build/brand-verification/
+desktop/build/brand-cache/
+desktop/build/shortcut-helper-profile/
+desktop/frontend-review/
 dist/
 stats.html
 *.zip
@@ -16,6 +19,11 @@ app-data/
 backups/
 # 证书与签名密钥
 *.pem
+*.crt
+*.cer
+*.der
+*.csr
+*.p8
 *.key
 *.jks
 *.keystore

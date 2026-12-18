@@ -45,6 +45,15 @@ function resample(rate, input, pattern = [128], reuse = false) {
   return { samples, streamed };
 }
 
+test('raw capture retains the exact final partial packet across native rates', () => {
+  for (const [rate, tail] of [[16000, 43], [44100, 16], [48000, 14]]) {
+    const input = sine(rate, 1000, rate / 25 + 43);
+    const { samples } = resample(rate, input, [33, 128, 71, 3], true);
+    assert.equal(samples.length, 2 * 320 + tail);
+    assert.deepEqual(samples, resample(rate, input, [input.length]).samples);
+  }
+});
+
 function sine(rate, hz, length) {
   const omega = 2 * Math.PI * hz / rate;
   return Float32Array.from({ length }, (_, i) => 0.8 * Math.sin(omega * i + 0.37));

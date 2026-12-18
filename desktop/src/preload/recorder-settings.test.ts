@@ -30,12 +30,12 @@ describe("microphone acquisition for quiet speech",()=>{
     const r=recorder();expect(await r.start(true)).toBe("recorder:ready");
     expect(r.getUserMedia).toHaveBeenCalledExactlyOnceWith({audio:{channelCount:1,echoCancellation:true,noiseSuppression:false,autoGainControl:false,deviceId:{exact:"selected-mic"}}});
   });
-  it("retains the normal capture constraints",async()=>{
+  it("uses the same former quiet capture constraints for every desktop entry",async()=>{
     const r=recorder();expect(await r.start(false)).toBe("recorder:ready");
-    expect(r.getUserMedia).toHaveBeenCalledExactlyOnceWith({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true,deviceId:{exact:"selected-mic"}}});
+    expect(r.getUserMedia).toHaveBeenCalledExactlyOnceWith({audio:{channelCount:1,echoCancellation:true,noiseSuppression:false,autoGainControl:false,deviceId:{exact:"selected-mic"}}});
   });
-  it("reopens the same device when its quiet setting changes",async()=>{
+  it("keeps the same device open when only the legacy quiet flag changes",async()=>{
     const r=recorder();await r.start(true);await r.start(false);
-    expect(r.getUserMedia).toHaveBeenCalledTimes(2);expect(r.track.stop).toHaveBeenCalledOnce();
+    expect(r.getUserMedia).toHaveBeenCalledTimes(1);expect(r.track.stop).not.toHaveBeenCalled();
   });
 });

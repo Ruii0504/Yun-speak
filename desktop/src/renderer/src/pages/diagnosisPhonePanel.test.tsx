@@ -21,7 +21,7 @@ describe("S1 phone diagnosis UI", () => {
   it("offers playback only for measured stages and explains the baseline capture limitations", () => {
     const html = show({ ...record, phone: { stages: { stage2: metrics, stage3: metrics } } });
     expect(html).toContain("AudioWorklet 的输入");
-    expect(html).toContain("当前基线仍把 AudioContext 设为 16 kHz");
+    expect(html).toContain("采样率为本次 AudioContext 采样率");
     expect(html).toContain("当前仅对完整校验通过的采集");
     expect(html).toContain("未加入重排和补洞");
     expect(html).not.toContain("加载 stage1 回听");
@@ -67,4 +67,13 @@ describe("S1 phone diagnosis UI", () => {
     expect(unavailable).toContain("当前应用未提供分段 WAV 接口");
     expect(unavailable).toMatch(/<button[^>]*disabled[^>]*>加载 stage3 回听/);
   });
+});
+
+it("renders adaptive replay without preset controls or an empty historical label", () => {
+  const html = show({ ...record, settings: { ...record.settings, quietMode: true, processing: "adaptive" }, phone: { stages: { stage4: metrics } } });
+  expect(html).toContain("电脑自适应处理回放"); expect(html).toContain("在电脑本地复现听写处理结果");
+  expect(html).not.toMatch(/历史采集预设|type="radio"|type="number"|<select|手动参数/);
+});
+it.each([["legacy", "A"], ["effects-off", "B"], ["optimized", "C"]] as const)("retains historical label %s", (comparisonPreset, label) => {
+  expect(show({ ...record, settings: { ...record.settings, comparisonPreset } })).toContain(`历史采集预设</dt><dd>${label}</dd>`);
 });

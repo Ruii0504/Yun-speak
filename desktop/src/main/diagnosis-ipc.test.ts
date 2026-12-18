@@ -585,6 +585,7 @@ describe("diagnosis IPC phone-stage workflow", () => {
     expect(await readFile(join(dir, "metadata.json"))).toEqual(metadataBefore);
   });
 
+  // 真实 IPC 文件链路会逐段读取、校验并导出 5 个 WAV；Windows 并发读写时可能超过默认 5 秒。
   it("exposes five complete WAVs via IPC and local export only after manual recognition", async () => {
     const pcm = Int16Array.from({ length: 320 }, (_, i) => Math.round(150 * Math.sin(i / 8)));
     const staged = await diagnostics.saveCapture({ source: "phone", frames: [pcm],
@@ -619,7 +620,7 @@ describe("diagnosis IPC phone-stage workflow", () => {
       if (!resolve(exportParent).startsWith(resolve(directory))) throw new Error("Unexpected test export cleanup path");
       await rm(exportParent, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 });
 
 

@@ -14,15 +14,10 @@ app.whenReady().then(() => {
   if (!existsSync(icon)) throw new Error('Standalone Shell icon is missing');
   const options = { target: exe, cwd: root, args: "",
     description: '轻说：按住说话，松手输入', icon, iconIndex: 0, appUserModelId: 'com.qingshuo.desktop' };
+  // Each location gets one 轻说.lnk pointing at the stable app junction.
   const jobs = [{ shortcut: join(voice, '轻说.lnk'), target: exe }, { shortcut: join(root, 'build/brand/轻说.lnk'), target: exe }];
-  if (allVersions) {
-    const { runtimeDirectories } = require('./switch-runtime.cjs');
-    const names = runtimeDirectories();
-    for (const [index, label] of [[1, '轻说-上一版.lnk'], [2, '轻说-上上版.lnk']]) {
-      if (!names[index]) { console.log('Not generated (no runtime): ' + label); continue; }
-      jobs.push({ shortcut: join(voice, label), target: join(root, 'build/brand', names[index], 'win-unpacked/Qingshuo.exe') });
-    }
-  }
+  // --all-versions is accepted and ignored so older invocations keep working.
+  if (allVersions) console.log('Ignoring --all-versions: only the single 轻说.lnk shortcut is generated.');
   const records = [];
   for (const { shortcut, target } of jobs) {
     const properties = { ...options, target, icon: join(dirname(target), 'resources/qingshuo.ico') };

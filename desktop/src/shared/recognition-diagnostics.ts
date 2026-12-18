@@ -9,10 +9,12 @@ export type DiagnosisSource = "phone" | "desktop";
 export const DIAGNOSIS_PHONE_STAGES = ["stage1", "stage2", "stage3", "stage4", "stage5"] as const;
 export type DiagnosisPhoneStage = typeof DIAGNOSIS_PHONE_STAGES[number];
 
+// Five 16 kHz, 16-bit, mono WAV tracks at 10 seconds occupy about 1,600,220 bytes.
+// Forty ordinary desktop records therefore need about 61.04 MiB for audio alone.
 export const DIAGNOSIS_LIMITS = {
-  maxRecords: 10,
+  maxRecords: 40,
   maxAgeMs: 7 * 24 * 60 * 60 * 1000,
-  maxTotalBytes: 50 * 1024 * 1024,
+  maxTotalBytes: 100 * 1024 * 1024,
   maxDurationMs: 120_000,
   maxSamples: 16000 * 120,
   maxFrames: 120_000,

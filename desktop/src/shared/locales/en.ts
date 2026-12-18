@@ -2,6 +2,10 @@ import { diagnosisLegacyCopy, type LocaleDict } from "./zh-CN";
 
 export const en: LocaleDict = {
   ...diagnosisLegacyCopy,
+  "diagnosis.adaptiveProcessing": "Processing: adaptive",
+  "diagnosis.adaptivePlayback": "Adaptive processing playback on computer",
+  "diagnosis.adaptivePlaybackHelp": "Reproduce dictation processing locally on your computer using the original recording.",
+  "diagnosis.historicalPreset": "Historical capture preset",
   "diagnosis.streamReplica": "Production audio (processing replica)",
   "diagnosis.listenTrack": "Load {{track}} for playback",
   "diagnosis.playbackTrack": "{{track}} playback",
@@ -67,11 +71,8 @@ export const en: LocaleDict = {
   "transcribe.noModel": "File transcription runs on the offline model {{model}} (independent of your cloud dictation provider) — download it first.",
 
   "home.title": "Hold {{key}} to start voice typing",
-  "home.quietModeSaveError": "Could not save the quiet voice setting. Please try again.",
-  "home.quietMode": "Quiet voice",
-  "home.quietModeHint": "For soft or whispered speech. Text is inserted once recording ends.",
-  "home.quietModeOn": "On",
-  "home.quietModeOff": "Off",
+  "home.polishModeOn": "On",
+  "home.polishModeOff": "Off",
   "home.polishMode": "Smart polish",
   "home.polishModeHint": "Refine spoken phrasing and punctuation after recognition. Basic text cleanup remains when turned off.",
   "home.polishModeSaveError": "Could not save the smart polish setting. Please try again.",

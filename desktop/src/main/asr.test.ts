@@ -59,10 +59,12 @@ describe("custom ASR", () => {
     expect(await session.finish()).toBe("");
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it("snapshots audio, omits auto language, preserves the complete endpoint, and finishes once", async () => {
+  it("buffers OpenAI PCM without streaming upload, then posts one WAV at finish", async () => {
     fetcher.mockResolvedValue(Response.json({ text: " done " }));
     const session = startOpenAiAsrSession(config({ asrBaseUrl: "http://localhost/v1/audio/transcriptions/?tenant=one" }));
     const frame = Int16Array.of(10, 20); session.pushPcm(frame); frame[0] = 99;
+    session.pushPcm(Int16Array.of(25));
+    expect(fetcher).not.toHaveBeenCalled();
     const first = session.finish();
     expect(session.finish()).toBe(first);
     session.pushPcm(Int16Array.of(30));
@@ -74,7 +76,8 @@ describe("custom ASR", () => {
     expect(form.has("language")).toBe(false);
     const wav = Buffer.from(await (form.get("file") as Blob).arrayBuffer());
     expect(wav.readInt16LE(44)).toBe(10);
-    expect(wav.readUInt32LE(40)).toBe(4);
+    expect(wav.readInt16LE(48)).toBe(25);
+    expect(wav.readUInt32LE(40)).toBe(6);
   });
   it("sends an explicit language and only a non-empty bearer key", async () => {
     fetcher.mockResolvedValue(Response.json({ text: "" }));

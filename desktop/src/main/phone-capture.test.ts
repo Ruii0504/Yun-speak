@@ -5,11 +5,12 @@ import { phonePage } from "../../../relay/src/phone";
 import { PhoneCaptureReceiver, PHONE_PCM_MAGIC, type PhoneCaptureStart } from "./phone-capture";
 import { PHONE_DIAGNOSIS_MAGIC, type PhoneCaptureEvidence } from "./phone-capture-tap";
 import { relayAddress } from "./relay-address";
+const requested = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
 function fixture() {
- const c = {isBusy:vi.fn(()=>false),settings:()=>({quietMode:true,echoCancellation:false}),start:vi.fn(async(_capture:PhoneCaptureStart)=>{}),pcm:vi.fn(),drained:vi.fn(),stop:vi.fn(async()=>{}),cancel:vi.fn(),send:vi.fn(),completed:vi.fn(),diagnostic:vi.fn()};
+ const c = {isBusy:vi.fn(()=>false),start:vi.fn(async(_capture:PhoneCaptureStart)=>{}),pcm:vi.fn(),drained:vi.fn(),stop:vi.fn(async()=>{}),cancel:vi.fn(),send:vi.fn(),completed:vi.fn(),diagnostic:vi.fn()};
  const receiver = new PhoneCaptureReceiver(c);
  const control=(data:unknown)=>receiver.message(Buffer.from(JSON.stringify(data)),false);
- const start=(id=1)=>control({type:"start",protocol:2,id,sampleRate:16000,contextSampleRate:16000,trackSettings:{sampleRate:48000,deviceId:"must-not-log",noiseSuppression:false},streamReadyMs:12});
+ const start=(id=1)=>control({type:"start",protocol:2,id,sampleRate:16000,contextSampleRate:16000,requested,trackSettings:{sampleRate:48000,deviceId:"must-not-log",noiseSuppression:false},streamReadyMs:12});
  const pcm=(id=1,sequence=1,values=[8,9,10])=>{const b=Buffer.alloc(16+values.length*2);b.writeUInt32LE(PHONE_PCM_MAGIC,0);b.writeUInt32LE(id,4);b.writeUInt32LE(sequence,8);b.writeUInt32LE(values.length,12);values.forEach((v,i)=>b.writeInt16LE(v,16+2*i));receiver.message(b,true);};
  return {c,receiver,control,start,pcm};
 }
@@ -20,50 +21,49 @@ describe("phone complete-audio protocol",()=>{
  it("cancels on peer loss and ignores stale PCM, cancel and stop from the former session",()=>{const f=fixture();f.start(1);f.receiver.disconnect();f.start(2);f.pcm(1);f.control({type:"cancel",id:1});f.control({type:"stop",id:1,frames:0,samples:0});f.pcm(2);expect(f.c.cancel).toHaveBeenCalledOnce();expect(f.c.stop).not.toHaveBeenCalled();expect(f.c.pcm).toHaveBeenCalledOnce();});
  it("deduplicates completed start IDs and an in-flight repeated start",()=>{const f=fixture();f.start();f.start();expect(f.c.start).toHaveBeenCalledOnce();f.control({type:"stop",id:1,frames:0,samples:0});f.start();expect(f.c.start).toHaveBeenCalledOnce();});
  it("does not interrupt an occupied computer dictation",()=>{const f=fixture();f.c.isBusy.mockReturnValue(true);f.start();f.pcm();expect(f.c.start).not.toHaveBeenCalled();expect(f.c.pcm).not.toHaveBeenCalled();expect(f.c.cancel).not.toHaveBeenCalled();expect(f.c.send).toHaveBeenCalledWith({type:"busy",id:1});});
- it("rejects an actual context rate mismatch instead of claiming 16kHz",()=>{const f=fixture();f.control({type:"start",protocol:2,id:1,sampleRate:16000,contextSampleRate:48000});expect(f.c.start).not.toHaveBeenCalled();expect(f.c.send).toHaveBeenCalledWith(expect.objectContaining({type:"capture-error"}));});
- it("records actual capture properties without device IDs or labels",()=>{const f=fixture();f.start();expect(f.c.start).toHaveBeenCalledWith({id:1,requested:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},actual:{sampleRate:48000,noiseSuppression:false},contextSampleRate:16000,streamReadyMs:12,profile:{comparisonPreset:"legacy",processing:"highpass-fixed",fixedGainDb:0,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});});
+ it("records actual capture properties without device IDs or labels",()=>{const f=fixture();f.start();expect(f.c.start).toHaveBeenCalledWith({id:1,requested:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},actual:{sampleRate:48000,noiseSuppression:false},contextSampleRate:16000,streamReadyMs:12});});
  it("drops capture ownership on desktop cancellation and ignores the late phone stop",()=>{const f=fixture();f.start();f.receiver.finished();f.control({type:"stop",id:1,frames:0,samples:0});expect(f.c.stop).not.toHaveBeenCalled();});
- it("rejects settings changed during microphone permission acquisition",()=>{const f=fixture();f.control({type:"start",protocol:2,id:1,sampleRate:16000,contextSampleRate:16000,quietMode:false,echoCancellation:true});expect(f.c.start).not.toHaveBeenCalled();expect(f.c.send).toHaveBeenCalledWith(expect.objectContaining({type:"config",quietMode:true}));});
- it("leaves normal-mode AGC unspecified as before",()=>{const f=fixture();f.c.settings=()=>({quietMode:false,echoCancellation:true});f.start();expect(f.c.start.mock.calls[0]?.[0].requested).toEqual({echoCancellation:true,noiseSuppression:true});});
  it("limits malformed and oversized traffic",()=>{const f=fixture();f.start();f.receiver.message(Buffer.alloc(65537),true);expect(f.c.cancel).toHaveBeenCalledOnce();expect(f.c.stop).not.toHaveBeenCalled();});
  it("does not cancel a complete recording when the phone disconnects during ASR",()=>{const f=fixture();f.start();f.pcm();f.control({type:"stop",id:1,frames:1,samples:3});f.receiver.disconnect();expect(f.c.stop).toHaveBeenCalledOnce();expect(f.c.cancel).not.toHaveBeenCalled();});
 });
 
-describe("LAN comparison capture profiles", () => {
-  const optimized = { quietMode: true, comparisonPreset: "optimized", echoCancellation: false, noiseSuppression: false,
-    autoGainControl: false, processing: "highpass-fixed", fixedGainDb: 7 } as const;
-  const request = { type: "start", protocol: 2, id: 41, sampleRate: 16000, contextSampleRate: 48000, ...optimized,
-    requested: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } };
-  it("accepts 48 kHz input with 16 kHz transmitted PCM, records actual settings independently, and freezes the server profile", async () => {
+describe("raw PCM capture policy", () => {
+  const request = { type: "start", protocol: 2, id: 41, sampleRate: 16000, contextSampleRate: 48000, capturePolicy: "raw-pcm", requested };
+  it("advertises only raw capture, with the quietMode hint for cached clients", () => {
+    const f = fixture(); f.receiver.config();
+    expect(f.c.send).toHaveBeenCalledExactlyOnceWith({ type: "config", protocol: 2, capturePolicy: "raw-pcm", quietMode: true, ...requested });
+  });
+  it.each([16000, 44100, 48000, 384000])("accepts %i Hz contexts independently of track and wire rates", contextSampleRate => {
+    const f = fixture(); f.control({ ...request, contextSampleRate, trackSettings: { sampleRate: 44100 } });
+    expect(f.c.start).toHaveBeenCalledExactlyOnceWith({ id: 41, requested, actual: { sampleRate: 44100 }, contextSampleRate, streamReadyMs: 0 });
+  });
+  it.each(["legacy", "effects-off", "optimized"])("ignores %s DSP fields on cached v2 pages with all requests off", comparisonPreset => {
+    const f = fixture(); f.control({ ...request, capturePolicy: undefined, comparisonPreset, quietMode: false, fixedGainDb: 30, processing: "raw" });
+    expect(f.c.start).toHaveBeenCalledOnce(); expect(f.c.start.mock.calls[0]![0]).not.toHaveProperty("profile");
+  });
+  it("accepts the original v2 quiet start without capturePolicy or top-level NS/AGC", () => {
     const f = fixture();
-    f.c.settings = () => ({ ...optimized });
-    f.control({ ...request, trackSettings: { echoCancellation: true, sampleRate: 44100 } });
-    const capture = f.c.start.mock.calls[0]![0];
-    expect(capture).toMatchObject({ contextSampleRate: 48000, actual: { echoCancellation: true, sampleRate: 44100 },
-      requested: { echoCancellation: false }, profile: { comparisonPreset: "optimized", fixedGainDb: 7 } });
-    expect(Object.isFrozen(capture.profile)).toBe(true);
-    f.c.settings = () => ({ ...optimized, fixedGainDb: 20 });
-    f.pcm(41);
-    f.control({ type: "stop", id: 41, frames: 1, samples: 3 });
-    await Promise.resolve();
-    expect(f.c.stop).toHaveBeenCalledOnce();
-    expect(capture.profile.fixedGainDb).toBe(7);
+    f.control({ type: "start", protocol: 2, id: 41, quietMode: true, echoCancellation: false, requested,
+      sampleRate: 16000, contextSampleRate: 48000, streamReadyMs: 12, trackSettings: { ...requested, sampleRate: 48000 } });
+    expect(f.c.start).toHaveBeenCalledExactlyOnceWith({ id: 41, requested, actual: { ...requested, sampleRate: 48000 }, contextSampleRate: 48000, streamReadyMs: 12 });
   });
-  it("returns the changed field and correct capture ID without becoming busy or interrupting another input", () => {
-    const f = fixture(); f.c.settings = () => ({ ...optimized });
-    f.control({ ...request, fixedGainDb: 30, requested: { ...request.requested, fixedGainDb: 7 } });
-    expect(f.c.send).toHaveBeenCalledWith({ type: "capture-error", id: 41, message: expect.stringContaining("fixedGainDb") });
-    expect(f.c.send).toHaveBeenCalledWith(expect.objectContaining({ type: "config", fixedGainDb: 7 }));
+  it.each([["echoCancellation", "remote-only"], ["noiseSuppression", true], ["autoGainControl", "all"]] as const)("reports actual %s without unrelated track data", (name, value) => {
+    const f = fixture(); f.control({ ...request, trackSettings: { [name]: value, deviceId: "private-id" } });
     expect(f.c.start).not.toHaveBeenCalled();
-    expect(f.c.cancel).not.toHaveBeenCalled();
-    expect(f.receiver.active).toBe(false);
-    f.control({ ...request, id: 42 });
-    expect(f.c.start).toHaveBeenCalledOnce();
+    expect(f.c.send).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining(`${name}=${JSON.stringify(value)}`) }));
+    expect(JSON.stringify(f.c.send.mock.calls)).not.toContain("private-id");
   });
-  it("accepts cached 16 kHz pages as legacy, never applying optimized DSP to them", () => {
-    const f = fixture(); f.c.settings = () => ({ ...optimized });
-    f.start();
-    expect(f.c.start.mock.calls[0]?.[0]).toMatchObject({ contextSampleRate: 16000, profile: { comparisonPreset: "legacy" } });
+  it("fails closed on unsupported rates, effects, or unproven requests, then accepts a corrected start", () => {
+    for (const change of [{ protocol: 1 }, { sampleRate: 48000 }, { capturePolicy: "other" }, { echoCancellation: true },
+      ...[15999, 16000.5, 384001, null].map(contextSampleRate => ({ contextSampleRate })),
+      ...Object.keys(requested).flatMap(name => [{ requested: { ...requested, [name]: true } },
+        { capturePolicy: undefined, requested: { ...requested, [name]: undefined } }, { trackSettings: { [name]: true } }]),
+      { capturePolicy: undefined, quietMode: true, echoCancellation: false, requested: undefined }, { trackSettings: { echoCancellation: "remote-only" } }]) {
+      const f = fixture(); f.control({ ...request, ...change });
+      expect(f.c.start).not.toHaveBeenCalled(); expect(f.receiver.active).toBe(false);
+      expect(f.c.send).toHaveBeenCalledWith(expect.objectContaining({ type: "capture-error", message: expect.stringContaining("刷新") }));
+      f.control(request); expect(f.c.start).toHaveBeenCalledOnce();
+    }
   });
 });
 
@@ -198,7 +198,7 @@ function phonePageFixture() {
     document: { hidden: false }, location: { href: "https://relay.example/m/" },
     WebSocket: function() { return socket; },
     BASE: "/relay", LAN: false, ROOM_RE: /^[a-f0-9]{32}$/, room: "ab".repeat(16),
-    L: {}, WORKLET_SOURCE: "", peer: true, ws: socket, config: { quietMode: true, echoCancellation: false },
+    L: {}, WORKLET_SOURCE: "", peer: true, ws: socket, config: { protocol: 2, capturePolicy: "raw-pcm", quietMode: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     session: null, pendingPress: null, permissionPending: false, pressNumber: 0,
     nextSessionId: 101, lastSubmittedId: null, desktopState: "idle", blocked: false, fails: 0,
     connectTimer: null, pingTimer: null, statusTimer: null, holdUntil: 0, queuedStatus: null,
@@ -269,7 +269,7 @@ describe("generated phone page stop timing", () => {
       f.control({ type: "accepted", id: 101 });
     }
     expect(f.env.session).toBeNull(); expect(f.messages().some(m => m.type === "stop")).toBe(false);
-    f.env.ws = f.socket; f.env.peer = true; f.env.config = { quietMode: true, echoCancellation: false };
+    f.env.ws = f.socket; f.env.peer = true; f.env.config = { protocol: 2, capturePolicy: "raw-pcm", quietMode: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false };
     const next = await f.start();
     retiredHandler({ data: { type: "flushed", frames: 1, samples: 1 } });
     f.control({ type: "accepted", id: 101 });
@@ -282,13 +282,13 @@ describe("generated phone page stop timing", () => {
 describe("LAN diagnostic tap", () => {
   function diagnosticFixture(armed = true, raw = true) {
     const c = {
-      isBusy: () => false, settings: () => ({ quietMode: true, echoCancellation: false }),
+      isBusy: () => false,
       diagnosisConsent: vi.fn(() => ({ armed, raw })), evidence: vi.fn<(value: PhoneCaptureEvidence) => void>(),
       start: vi.fn(async () => {}), pcm: vi.fn(), drained: vi.fn(), stop: vi.fn(async () => {}), cancel: vi.fn(), send: vi.fn(),
     };
     const r = new PhoneCaptureReceiver(c);
     const control = (input: unknown) => r.message(Buffer.from(JSON.stringify(input)), false);
-    const start = (id = 1, advertised = true) => control({ type: "start", protocol: 2, id, sampleRate: 16000, contextSampleRate: 16000,
+    const start = (id = 1, advertised = true) => control({ type: "start", protocol: 2, id, sampleRate: 16000, contextSampleRate: 16000, requested,
       ...(advertised ? { diagnosisStage1Source: "pre-worklet" } : {}), trackSettings: { noiseSuppression: false, deviceId: "private" },
       diagnosisDevice: { model: "Honor", credential: "private" } });
     const push = (magic: number, sequence: number, value: number, id = 1) => {

@@ -17,7 +17,23 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../s
 vm.runInNewContext(outputText, { exports: phoneModule.exports, require(id) {
   assert.equal(id, './phone-resampler'); return resampler.exports;
 } });
-const { phonePage } = phoneModule.exports;
+const { phonePage, swJs } = phoneModule.exports;
+for (const [lang, title, reconnect, preview] of [
+  ['en', '轻说 · Phone microphone', 'Reconnect', 'Transcript preview'],
+  ['zh-CN', '轻说 · 手机麦克风', '重新连接', '转写预览'],
+  ['zh-TW', '轻说 · 手機麥克風', '重新連線', '轉寫預覽'],
+  ['ja', '轻说 スマホマイク', '再接続', '文字起こしプレビュー'],
+  ['ko', '轻说 폰 마이크', '재연결', '받아쓰기 미리보기'],
+]) {
+  test(`phone metadata and accessible labels: ${lang}`, () => {
+    const headAndBody = phonePage(null, '', lang).split('<script>')[0];
+    assert.ok(headAndBody.includes(`<title>${title}</title>`));
+    assert.ok(headAndBody.includes(`<meta name="apple-mobile-web-app-title" content="${title}"`));
+    assert.equal(headAndBody.match(/id="retry"[^>]*aria-label="([^"]+)"/)?.[1], reconnect);
+    assert.equal(headAndBody.match(/id="transcript"[^>]*aria-label="([^"]+)"/)?.[1], preview);
+  });
+}
+
 const PRODUCTION = 0x32505351, RAW = 0x31505351;
 const ORIGIN = 'https://192.168.1.5:8443', TOKEN = 'a'.repeat(32), EPOCH = 's1-test';
 const UA = 'Mozilla/5.0 (Linux; Android 15; REA-AN00 Build/HONOR; wv) AppleWebKit/537.36 Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36';
@@ -26,14 +42,16 @@ const WAVE = [-1.2, -0.5, 0, 0.5, 1.2];
 const QUANTIZED = [-32768, -16384, 0, 16384, 32767];
 
 const requested = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-function fixture({ lan = true, native = false, ua = UA, permission, deviceRate = 16000, metadata, actual = TRACK } = {}) {
+function fixture({ lang = 'en', caches, browser = 'en', lan = true, native = false, ua = UA, permission, deviceRate = 16000, metadata, actual = TRACK } = {}) {
   let stopped = false, closed = false;
   const wire = [], contexts = [], constraints = [], elements = new Map();
   const tasks = [], blobs = new Map(), fromNative = [];
   let processor, worklet, socket, rawAttempts = 0, buffered = 0, rejectRaw = false;
   let now = 0, phase = 0;
-  const element = () => ({ listeners: {}, classList: { toggle() {} }, dataset: {}, textContent: '', setAttribute() {},
+  const element = () => ({ listeners: {}, classList: { toggle() {} }, dataset: {}, textContent: '', attrs: {}, setAttribute(name, value) { this.attrs[name] = value; },
     addEventListener(type, fn) { this.listeners[type] = fn; },
+    removeAttribute(name) { delete this.attrs[name]; }, focus() { this.focused = true; },
+    scrollIntoView(options) { this.block = options.block; },
   });
   const document = { documentElement: {}, hidden: false, querySelectorAll: () => [], querySelector: () => null,
     addEventListener() {}, getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
@@ -78,12 +96,13 @@ function fixture({ lan = true, native = false, ua = UA, permission, deviceRate =
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
   }
   const window = { __qingshuoAndroidDiagnosis: metadata, AudioContext, AudioWorkletNode: WorkletNode, isSecureContext: true, addEventListener() {} };
-  const navigator = { userAgent: ua, language: 'en', mediaDevices: { async getUserMedia(options) {
+  if (caches) window.caches = caches;
+  const navigator = { userAgent: ua, language: browser, mediaDevices: { async getUserMedia(options) {
     constraints.push(options); await permission;
     const track = { muted: false, getSettings: () => actual, stop() { stopped = true; } };
     return { getAudioTracks: () => [track], getTracks: () => [track] };
   } } };
-  const context = vm.createContext({ window, document, navigator, URL: Url, URLSearchParams,
+  const context = vm.createContext({ window, document, navigator, URL: Url, URLSearchParams, caches, Response,
     location: new URL(native ? 'https://appassets.androidplatform.net/' : ORIGIN), WebSocket: Socket,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     crypto: { getRandomValues: values => values.fill(41) }, performance: { now: () => ++now },
@@ -105,7 +124,7 @@ function fixture({ lan = true, native = false, ua = UA, permission, deviceRate =
     const transport = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/assets/lan/transport.js'), 'utf8');
     vm.runInContext(transport.replace('__EPOCH_JSON__', JSON.stringify(EPOCH)).replace('__ORIGIN_JSON__', JSON.stringify(ORIGIN)), context);
   }
-  const html = phonePage(lan ? null : 'ab'.repeat(6), '', 'en', lan ? { lanToken: TOKEN, lanEndpoint: ORIGIN } : undefined);
+  const html = phonePage(lan ? null : 'ab'.repeat(6), '', lang, lan ? { lanToken: TOKEN, lanEndpoint: ORIGIN } : undefined);
   vm.runInContext(html.match(/<script>([\s\S]*)<\/script>/)[1], context, { filename: 'phone-page.js' });
   if (native) {
     assert.equal(socket, undefined, 'no Chromium socket fallback');
@@ -116,7 +135,7 @@ function fixture({ lan = true, native = false, ua = UA, permission, deviceRate =
   const receive = m => native ? nativeEvent('message', { data: JSON.stringify(m), binary: false }) : socket.onmessage({ data: JSON.stringify(m) });
   const latest = type => wire.findLast(m => m.type === type);
   const click = () => elements.get('talk').listeners.click({ preventDefault() {} });
-  return { wire, contexts, constraints, fromNative, latest, receive, html, elements, released: () => stopped && closed,
+  return { wire, contexts, constraints, fromNative, latest, receive, html, document, elements, released: () => stopped && closed,
     config: options => receive({ type: 'config', protocol: 2, capturePolicy: 'raw-pcm', ...requested, ...options }),
     click,
     ready: async () => { await new Promise(setImmediate); pump(); },
@@ -397,4 +416,111 @@ test('Android host device metadata wins field by field with UA fallback for inva
   const f = fixture({ native: true, metadata: { deviceModel: ' 荣耀 90 Pro ', androidVersion: 99, webViewVersion: '141.1234.5678.90' } });
   await record(f); f.feed(1200);
   assert.deepEqual(f.latest('start').diagnosisDevice, { userAgent: UA, model: '荣耀 90 Pro', androidVersion: '15', webViewVersion: '141.1234.5678.90' });
+});
+
+for (const [lang, placeholder, service, busy, waiting, processing] of [
+  ['zh-CN', '输入配对码', '服务地址', '电脑正在处理另一段录音，请稍候', '请稍候', '处理中…'],
+  ['zh-TW', '輸入配對碼', '服務地址', '電腦正在處理另一段錄音，請稍候', '請稍候', '處理中…'],
+  ['en', 'Pair code', 'Service address', 'Your PC is handling another recording. Please wait.', 'Please wait', 'Processing…'],
+  ['ja', 'ペアリングコード', 'サービスのアドレス', 'PCが別の録音を処理しています。お待ちください。', '待機中', '処理中…'],
+  ['ko', '페어링 코드 입력', '서비스 주소', '컴퓨터가 다른 녹음을 처리 중입니다. 잠시 기다리세요.', '대기 중', '처리 중…'],
+]) {
+  test(`pairing form, service labels, busy and disabled controls: ${lang}`, () => {
+    const f = fixture({ lang, lan: false });
+    const el = id => f.elements.get(id);
+    assert.equal(el('code').placeholder, placeholder);
+    assert.equal(el('code').attrs['aria-label'], placeholder);
+    assert.equal(el('serviceUrl').attrs['aria-label'], service);
+    assert.equal(el('retry').title, el('retry').attrs['aria-label']);
+    f.config();
+    f.receive({ type: 'status', state: 'recording' });
+    assert.equal(el('state').textContent, busy);
+    assert.equal(el('talk').disabled, true);
+    assert.equal(el('talk').title, waiting);
+    f.receive({ type: 'status', state: 'transcribing' });
+    assert.equal(el('talk').attrs['aria-label'], processing);
+    assert.equal(el('talkLabel').textContent, processing);
+    f.receive({ type: 'status', state: 'error' });
+    assert.equal(el('state').dataset.tone, 'error');
+    assert.equal(el('talk').disabled, false);
+    assert.equal(el('talk').title, el('talkLabel').textContent);
+  });
+}
+
+// A separate VM for each worker startup: there is no client, localStorage, or
+// worker memory from the previous visit. Only CacheStorage survives.
+function offlineWorker(caches, browser, base = '', fetch = async () => { throw Error('offline'); }) {
+  const handlers = {}, origin = 'https://relay.example';
+  const self = { navigator: { language: browser }, location: { origin }, addEventListener(name, fn) { handlers[name] = fn; } };
+  vm.runInNewContext(swJs(base), { self, caches, fetch, URL, Request, Response });
+  return (path, method = 'GET') => {
+    let response;
+    handlers.fetch({ request: new Request(new URL(path, origin), { method }), respondWith(value) { response = value; } });
+    return response;
+  };
+}
+
+function languageStorage() {
+  const entries = new Map();
+  return {
+    entries,
+    async open(name) { return { put: (path, response) => entries.set(name + path, response) }; },
+    async match(path, { cacheName }) { return entries.get(cacheName + path)?.clone(); },
+  };
+}
+
+test('cold offline shell miss uses the last confirmed page language, not the system language', async () => {
+  const caches = languageStorage();
+  await fixture({ lang: 'ko', lan: false, caches }).ready();
+  await fixture({ lang: 'ja', lan: false, caches }).ready();
+  await fixture({ lang: 'zh-TW', lan: true, caches }).ready();
+  assert.equal(caches.entries.size, 1);
+  assert.equal(await [...caches.entries.values()][0].clone().text(), 'ja');
+  const response = await offlineWorker(caches, 'en-US')('/app');
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('content-language'), 'ja');
+  assert.equal(await response.text(), 'オフラインです。ネットワークに再接続してください。');
+  const other = await offlineWorker(caches, 'en-US', '/relay')('/relay/app');
+  assert.equal(other.headers.get('content-language'), 'en');
+});
+
+test('online and offline agree on unsupported browser languages and locale-only URLs survive a 503', async () => {
+  const caches = languageStorage();
+  const page = fixture({ lang: null, browser: 'fr-FR', lan: false });
+  assert.equal(page.document.documentElement.lang, 'zh-CN');
+  assert.equal(await (await offlineWorker(caches, 'fr-FR')('/app')).text(), '网络已断开，请联网后重试。');
+  const navigate = offlineWorker(caches, 'en-US', '/relay', async () => new Response('unavailable', { status: 503 }));
+  const response = await navigate('/relay/app?lang=zh-TW');
+  assert.equal(response.status, 503);
+  assert.equal(await response.text(), '網路已中斷，請連網後重試。');
+  assert.equal(caches.entries.size, 0);
+});
+
+test('worker bypasses pairing URLs, other origins, non-language queries, health, and socket paths', () => {
+  const navigate = offlineWorker(languageStorage(), 'ja');
+  for (const path of ['/m/abcdef123456?lang=en', '/app?t=1', '/app?lang=ja&t=1', '/app?lang=ja&lang=en',
+    '/ws/abcdef123456', '/health', '/manifest.webmanifest?lang=en', 'https://other.example/app']) {
+    assert.equal(navigate(path), undefined);
+  }
+  assert.equal(navigate('/app', 'POST'), undefined);
+});
+
+test('invalid and rejected service URLs share a focused, localized inline error cleared on input', () => {
+  const f = fixture({ lang: 'ja', lan: false });
+  const input = f.elements.get('serviceUrl'), ev = { preventDefault() {} };
+  assert.match(f.html, /id="serviceUrl"[^>]*aria-describedby="serviceError"/);
+  input.value = 'http://example.invalid';
+  f.elements.get('serviceForm').listeners.submit(ev);
+  const error = f.elements.get('serviceError');
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /ベースアドレス/);
+  assert.equal(error.block, 'nearest');
+  assert.equal(input.attrs['aria-invalid'], 'true');
+  assert.equal(input.focused, true);
+  input.listeners.input();
+  assert.equal(error.hidden, true);
+  assert.equal(input.attrs['aria-invalid'], undefined);
+  input.listeners.invalid(ev);
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /ベースアドレス/);
 });

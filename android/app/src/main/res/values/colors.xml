@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="qs_canvas">#F9F8F6</color>
+  <color name="qs_surface">#FFFFFF</color>
+  <color name="qs_ink">#0C1754</color>
+  <color name="qs_body">#202333</color>
+  <color name="qs_muted">#646879</color>
+  <color name="qs_hairline">#E5E4E9</color>
+  <color name="qs_accent">#2545FF</color>
+  <color name="qs_record">#B32B47</color>
+  <color name="qs_success">#24735A</color>
+  <color name="qs_danger">#963716</color>
+</resources>

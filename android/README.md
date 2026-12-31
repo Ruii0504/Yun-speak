@@ -1,8 +1,50 @@
-# 轻说手机麦克风 Android 0.18.2-lan
+# 轻说手机麦克风 Android 1.0.0
 
 Android 生产入口为同一局域网配对。首页直接提供**内置二维码扫描**、**手动完整链接**、**已配对电脑重试连接**及**换电脑/清除配对**，没有公网服务配置入口。录音与转写状态仍复用电脑 HTTPS 提供的 `phonePage`，音频仍来自 WebView 的 `getUserMedia`，未改为原生 AudioRecord。
 
-应用 ID / namespace 为 `com.qingshuo.mic`；`versionCode=12`，`versionName=0.18.2-lan`，高于已安装的上一版 11。目标设备为荣耀 90 Pro / Android 15；本工程保留 `minSdk=24 / compileSdk=34 / targetSdk=34`。构建和主机测试不代表真机兼容性已通过。
+应用 ID / namespace 为 `com.qingshuo.mic`；当前 `versionCode=13`，`versionName=1.0.0`。目标设备为荣耀 90 Pro / Android 15；本工程保留 `minSdk=24 / compileSdk=34 / targetSdk=34`。构建和主机测试不代表真机兼容性已通过。
+
+## 1.0.0 发布、签名与应用内更新
+
+- 首次从旧版 `versionCode=12`（`0.18.2-lan`）升级到 `versionCode=13`（`1.0.0`）时，需使用同一发布签名手动覆盖安装；不要先卸载旧版，否则会清除配对设置。以后升级必须继续使用同一签名且 `versionCode` 严格递增。
+- 发布前用 Android Studio/Gradle 以同一发布 keystore 构建，确认包名为 `com.qingshuo.mic`、版本号与 `android/app/build.gradle.kts` 一致，并计算 APK 签名证书 DER 的 SHA-256。环境变量 `QINGSHUO_KEYSTORE`、`QINGSHUO_KEYSTORE_PASSWORD`、`QINGSHUO_KEY_ALIAS`、`QINGSHUO_KEY_PASSWORD` 只在本机/CI 密钥环境中使用，不写入仓库、日志或清单。
+- 电脑端局域网更新文件固定为 `desktop/resources/android/update.json` 与 `desktop/resources/android/qingshuo-mic.apk`。没有 APK 时保留 `{"protocol":1,"available":false}`；APK 不入库。`npm run pack:brand` 会把存在的固定文件放进桌面运行包的 `resources/android/`。公共中转服务不托管 APK，PC 自身的自动更新不经这些接口。
+- 发版步骤：修改 `versionCode/versionName` → 用同一签名构建 → 用 `apksigner verify --print-certs` 等工具核对 APK 的包名、版本及签名指纹（包名和版本可用 `aapt2 dump badging`）→ 计算 APK 文件的字节数和 SHA-256，填入清单 → 替换电脑端两个固定文件 → 执行 `npm run pack:brand`。GitHub 备用源使用正式 `vX.Y.Z` Release，同时上传 `Qingshuo-Android-X.Y.Z.apk`、`Qingshuo-Android-update.json` 并更新 `SHA256SUMS.txt`；标签和清单 `versionName` 必须对应。
+- 首页底部可手动检查；已配对并回到首页时可静默检查。优先使用电脑 HTTPS 中继；本轮电脑明确返回 `{"protocol":1,"available":false}` 时显示「暂无可用更新」，不查询 GitHub。未配对（仅手动检查）、电脑不可达或清单检查失败时，才使用有资格的 GitHub 备用源。静默检查单独计算当前配对电脑和 GitHub 的 24 小时冷却：已配对电脑正常完成检查后处于冷却时，静默检查跳过且不转查 GitHub；只有完成的来源记时，失败、取消不记时。手动检查不受冷却限制；清除配对不清除 GitHub 检查记录。GitHub 使用系统 TLS，只接受本仓库正式发布的两个匹配资源；资源下载至允许的 GitHub 发布 CDN 最多跟随一次 HTTPS 跳转。
+- 发现更新只提示，不自动下载或安装。下载或续传前重新选择有效的局域网网络、核对当前配对并重取相同来源的清单。GitHub 下载遇到网络错误或不可恢复响应时回到「重新检查更新」，解除对旧版本的绑定；未被判定损坏的 `.part` 可保留，只有重新确认的清单 SHA-256 一致才续传。清单变化或响应不匹配时也回到重新检查更新。返回首页后仍需用户主动下载。
+- 下载完和每次调起系统安装器前，都在后台依次复核长度、SHA-256、包名、版本名及递增版本号、当前签名集合与清单证书指纹（如提供）。Activity 重建保留清单校验依据；无法恢复时必须重取可信清单且匹配本地 APK，否则不安装。Android 8.0 及以上首次可能需要前往系统设置授权；回到前台首页后再校验，由系统安装器让用户确认。录音中、加载录音页或连接录音页时不检查、下载或弹安装窗口，不销毁录音页。
+
+### 更新清单 v1
+
+`available:false` 只需 `protocol` 和 `available`。`available:true` 需要下列字段（只有 `certificateSha256` 可省略，推荐填写）：
+
+| 字段 | 约束 |
+| --- | --- |
+| `protocol` / `available` | 整数 `1` / 布尔 `true` |
+| `packageName` | 固定 `com.qingshuo.mic` |
+| `versionCode` / `versionName` | 正整数 / 发布版本文字；GitHub 清单用 `X.Y.Z` |
+| `minAppVersionCode` / `minSdk` | 整数，分别为允许内更的最低已安装版本（可用 `0`）和 APK 支持的最低 Android API 级别 |
+| `apkSize` / `sha256` | APK 的精确字节数（上限 200 MiB）/ APK 文件的 64 位十六进制 SHA-256 |
+| `certificateSha256` | 签名证书 DER 的 64 位十六进制 SHA-256；即使省略仍要求与当前安装的完整签名集合一致 |
+| `downloadPath` | 局域网固定 `/android-update/qingshuo-mic.apk`（不得写配对令牌）；GitHub 填同一 Release 中 APK 的 `browser_download_url`，不要填带签名的临时 CDN URL |
+| `releaseNotes` / `publishedAt` | 更新说明（可为空字符串）/ UTC 时间 `YYYY-MM-DDTHH:mm:ssZ` |
+
+### 应用内更新验收（需 Android Studio / 真机）
+
+1. 用同一发布签名准备当前包和更高 `versionCode` 的测试包。配对后先让电脑返回 `available:false`，核对首页提示且本轮没有 GitHub 请求；再测试未配对时手动检查、断开电脑或返回无效清单时使用正式 GitHub 备用源。
+2. 分别预置最近完成的 LAN / GitHub 检查，验证只冷却对应来源；网络错误与取消不记成功，清除配对不影响 GitHub 冷却。手动检查始终可用。
+3. 下载中取消、退后台及切换 Wi-Fi，确认不会后台续传；同清单重新连接并主动继续时可收到 `206`，清单变更或配对失效时回到「重新检查更新」，新 SHA-256 不复用旧片段。
+4. 下载后分别测试旋转或重建 Activity、拒绝再允许未知来源授权、在授权页返回前替换/截断应用私有 APK、以及原始清单恢复失败；变更后的 APK 不得进入安装器，高版本、匹配签名的完整包才可进入系统确认。取消安装、成功安装都只保护本次首页的结果提示；正常离开再返回后不因旧提示拦住静默检查。
+5. 加载或打开连接的录音页（含录音中），验证没有更新请求、下载、安装窗口或更新逻辑导致的断开；退出录音页后才允许首页检查。
+
+有普通 JDK 时，可在 `android/` 运行纯 Java 的来源优先级和冷却测试（无需 Android SDK，不验证安装器或真机流程）：
+
+```powershell
+$classes = Join-Path ([IO.Path]::GetTempPath()) ('qingshuo-update-policy-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $classes | Out-Null
+javac -d $classes app/src/main/java/com/qingshuo/mic/UpdateSourceSelection.java tools/tests/UpdateSourceSelectionTest.java
+if ($LASTEXITCODE -eq 0) { java -cp $classes com.qingshuo.mic.UpdateSourceSelectionTest }
+```
 
 ## 使用
 
@@ -25,7 +67,7 @@ https://<RFC1918 IPv4>:<1..65535>/?t=<32hex>#fp=<64hex SHA256 of leaf certificat
 
 ## 信任与桥接边界
 
-`MainActivity` 是唯一生产 launcher。旧公网实现原样隔离于 `LegacyRelayActivity` 和既有资源中，未注册为入口；需要恢复公网产品流程时应单独设计入口与授权边界。
+`MainActivity` 是唯一生产 launcher。旧公网入口已删除；现有生产流程仅使用局域网配对与固定本地页面。
 
 1. `PinnedLanClient` 用每配对独立的 OkHttp 4.12.0 客户端获取 `GET /?t=token`。`fp` 从不发给 HTTP 页面；不跟随重定向，要求 200 / text/html，并限制为 2 MiB。
 2. `LanTrustManager` 逐连接检查证书有效期和叶证书 DER SHA-256，精确匹配二维码指纹；HTTP/WSS authority 由配对固定。没有全局信任修改、trust-all、WebView SSL `proceed()` 或系统 Java 配置修改。
@@ -110,4 +152,4 @@ adb shell am instrument -w -e class com.qingshuo.mic.LocalPhoneWebViewTest com.q
 adb shell am instrument -w -e class com.qingshuo.mic.LanTransportWebViewTest com.qingshuo.mic.test/android.test.InstrumentationTestRunner
 ```
 
-证据及面向主线程的交接见 `test/phone-input-fix-2026-11-06/android/ANDROID-HANDOFF.md`（相对工作区根目录）。应用 versionCode 保持 12；本轮不提出生产 APK 升级。
+证据及面向主线程的交接见 `test/phone-input-fix-2026-11-06/android/ANDROID-HANDOFF.md`（相对工作区根目录）。当前应用版本为 `1.0.0`（`versionCode=13`）。

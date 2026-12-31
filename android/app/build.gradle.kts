@@ -10,8 +10,8 @@ android {
     applicationId = "com.qingshuo.mic"
     minSdk = 24
     targetSdk = 34
-    versionCode = 12
-    versionName = "0.18.2-lan"
+    versionCode = 14
+    versionName = "1.0.1"
     testInstrumentationRunner = "android.test.InstrumentationTestRunner"
   }
 
@@ -49,6 +49,7 @@ dependencies {
   // 对齐传递依赖里的 kotlin-stdlib 版本，避免 jdk7/jdk8 拆分包与新版重复类
   implementation(platform("org.jetbrains.kotlin:kotlin-bom:1.8.22"))
   implementation("androidx.appcompat:appcompat:1.7.0")
+  implementation("androidx.core:core:1.13.0")
   implementation("androidx.webkit:webkit:1.10.0")
   implementation("com.squareup.okhttp3:okhttp:4.12.0")
   implementation("com.journeyapps:zxing-android-embedded:4.3.0")

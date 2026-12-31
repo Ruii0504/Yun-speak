@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <dimen name="qs_space_8">8dp</dimen>
+  <dimen name="qs_space_12">12dp</dimen>
+  <dimen name="qs_space_16">16dp</dimen>
+  <dimen name="qs_space_20">20dp</dimen>
+  <dimen name="qs_space_24">24dp</dimen>
+  <dimen name="qs_control_radius">10dp</dimen>
+  <dimen name="qs_reading_radius">16dp</dimen>
+  <dimen name="qs_touch_target">48dp</dimen>
+</resources>

@@ -20,8 +20,7 @@ public final class LanPairing {
           || !u.getRawAuthority().equals(u.getHost() + ":" + u.getPort())
           || u.getRawQuery() == null || !u.getRawQuery().matches("t=[0-9a-fA-F]{32}")
           || u.getRawFragment() == null || !u.getRawFragment().matches("fp=[0-9a-fA-F]{64}")) throw new IllegalArgumentException();
-      long ip = ipv4(u.getHost());
-      if (!isPrivate(ip)) throw new IllegalArgumentException();
+      if (!isPrivate(u.getHost()) && !isLoopbackHost(u.getHost())) throw new IllegalArgumentException();
       return new LanPairing(u.getHost(), u.getPort(), u.getRawQuery().substring(2),
           u.getRawFragment().substring(3).toLowerCase(Locale.ROOT));
     } catch (Exception e) { throw new IllegalArgumentException("请使用电脑显示的完整局域网配对链接（含 t 和 fp），HTTPS 私网 IPv4 及明确端口。", e); }
@@ -37,6 +36,9 @@ public final class LanPairing {
     }
     return result;
   }
+  static boolean isLoopbackHost(String host) { return "127.0.0.1".equals(host); }
+  public boolean isLoopback() { return isLoopbackHost(host); }
+  static boolean isPrivate(String host) { return isPrivate(ipv4(host)); }
   static boolean isPrivate(long ip) {
     return (ip >>> 24) == 10 || (ip >>> 20) == 0xac1 || (ip >>> 16) == 0xc0a8;
   }
@@ -50,6 +52,8 @@ public final class LanPairing {
   public String pageUrl() { return origin + "/?t=" + token; }
   public String savedUrl() { return pageUrl() + "#fp=" + fingerprint; }
   public String socketUrl() { return "wss://" + host + ":" + port + "/ws?t=" + token; }
+  public String androidUpdateManifestUrl() { return origin + "/android-update/manifest.json?t=" + token; }
+  public String androidUpdateApkUrl() { return origin + "/android-update/qingshuo-mic.apk?t=" + token; }
   public boolean permitsSocket(String value) {
     // URI equality also admits the default TLS port spelling; the authority still has to match.
     try {

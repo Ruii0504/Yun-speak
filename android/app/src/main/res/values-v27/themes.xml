@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <style name="Theme.Qingshuo" parent="Theme.Qingshuo.Base">
+    <item name="android:navigationBarColor">@color/qs_canvas</item>
+    <item name="android:windowLightNavigationBar">true</item>
+  </style>
+</resources>

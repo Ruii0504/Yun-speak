@@ -21,7 +21,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 
 /** Per-pair/per-network client. The QR DER leaf pin is the sole trust anchor, never a global override. */
-final class PinnedLanClient {
+final class PinnedLanClient implements AutoCloseable {
   static final int HTML_LIMIT = 2 * 1024 * 1024;
   final LanPairing pairing;
   final Network network;
@@ -39,6 +39,7 @@ final class PinnedLanClient {
     return false;
   }
   static Network findNetwork(ConnectivityManager cm, LanPairing pair) {
+    if (pair.isLoopback()) return null;
     for (Network network : cm.getAllNetworks()) if (matches(cm, network, pair)) return network;
     throw new IllegalArgumentException("电脑地址不在当前 Wi-Fi / 有线网络的实际私网网段，请连接同一局域网后重新扫码。");
   }
@@ -47,7 +48,9 @@ final class PinnedLanClient {
     X509TrustManager trust = trustManager(pairing.fingerprint);
     SSLContext context = SSLContext.getInstance("TLS");
     context.init(null, new TrustManager[]{trust}, new SecureRandom());
-    http = new OkHttpClient.Builder().socketFactory(network.getSocketFactory())
+    OkHttpClient.Builder builder = new OkHttpClient.Builder();
+    if (network != null) builder.socketFactory(network.getSocketFactory());
+    http = builder
         .sslSocketFactory(context.getSocketFactory(), trust)
         // The exact QR IP + port is separately checked for every HTTP and WS operation.
         .hostnameVerifier((hostname, session) -> pairing.host.equals(hostname))
@@ -82,5 +85,10 @@ final class PinnedLanClient {
       return html;
     }
   }
+  OkHttpClient updateClient() {
+    return http.newBuilder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build();
+  }
+  @Override public void close() { dispose(); }
   void dispose() { http.dispatcher().cancelAll(); http.connectionPool().evictAll(); http.dispatcher().executorService().shutdown(); }
 }

@@ -23,7 +23,17 @@ public final class LanSecurityTest {
     check(p.permitsSocket("wss://192.168.1.5:8443/ws?t=" + token));
     for (String host : new String[]{"10.20.30.40", "172.16.0.1", "172.31.255.254", "192.168.0.1"})
       check(LanPairing.parse(valid.replace("192.168.1.5", host)).host.equals(host));
-    for (String host : new String[]{"8.8.8.8", "127.0.0.1", "169.254.1.2", "172.15.0.1", "172.32.0.1", "192.169.1.1", "192.168.001.5", "192.168.1.256", "localhost", "2130706433", "[::1]", "192.168.1.5.example.com"})
+    String usb = "https://127.0.0.1:43117/?t=" + token + "#fp=" + fp;
+    LanPairing loopback = LanPairing.parse(usb);
+    check(loopback.isLoopback() && !LanPairing.isPrivate(loopback.host));
+    check(!p.isLoopback() && LanPairing.isPrivate(p.host));
+    check(!LanPairing.sameSubnet("127.0.0.2", 24, loopback.host));
+    check(loopback.savedUrl().equals(usb));
+    check(loopback.permitsSocket("wss://127.0.0.1:43117/ws?t=" + token));
+    reject(usb.replace(":43117", ""));
+    reject(usb.replace("?t=" + token, ""));
+    reject(usb.substring(0, usb.indexOf('#')));
+    for (String host : new String[]{"8.8.8.8", "127.0.0.2", "0.0.0.0", "169.254.1.2", "172.15.0.1", "172.32.0.1", "192.169.1.1", "192.168.001.5", "192.168.1.256", "localhost", "2130706433", "[::1]", "192.168.1.5.example.com"})
       reject(valid.replace("192.168.1.5", host));
     for (String value : new String[]{valid.replace("https:", "http:"), valid.replace(":8443", ""), valid.replace(":8443", ":0"), valid.replace(":8443", ":65536"),
         valid.replace("/?", "/app?"), valid.replace("/?", "?"), valid.replace("/?", "/%2f?"), valid.replace("192.168", "user:password@192.168"),

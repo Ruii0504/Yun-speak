@@ -25,7 +25,7 @@ final class LocalPhonePage {
   }
   private LocalPhonePage(String verifiedHtml, String adapter, String epochJson, String originJson, String diagnosisScript) {
     String prefix = "<meta http-equiv=\"Content-Security-Policy\" content=\"" + CSP
-        + "\"><style>#serviceDetails,#pair,#install,#unpair{display:none!important}</style>" + diagnosisScript + "<script>"
+        + "\"><style>#serviceDetails,#pair,#install,#unpair{display:none!important}header{display:none!important}body{padding-top:8px!important;background:#f9f8f6}</style>" + diagnosisScript + "<script>"
         + adapter.replace("__EPOCH_JSON__", epochJson).replace("__ORIGIN_JSON__", originJson) + "</script>";
     int head = verifiedHtml.toLowerCase(java.util.Locale.ROOT).indexOf("<head>");
     if (head < 0) throw new IllegalArgumentException("Missing page head");

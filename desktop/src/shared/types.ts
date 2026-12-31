@@ -13,12 +13,18 @@ export type AsrProvider = "doubao" | "seed-asr" | "openai" | "chatgpt" | "local"
 
 export type PhoneCapturePreset = "legacy" | "effects-off" | "optimized";
 
+export type HotkeyMode = "toggle" | "hold";
+
+export const TRANSLATION_TARGET_LANGUAGES = ["en", "zh-CN", "zh-TW", "ja", "ko", "fr", "de", "es"] as const;
+export type TranslationTargetLanguage = typeof TRANSLATION_TARGET_LANGUAGES[number];
+
 export interface Settings {
-  /** 长按说话热键，例如 "RightCtrl" */
+  /** 说话热键，例如 "RightCtrl" */
   hotkeyHold: string;
-  /** Reserved display bindings; translation/question are not enabled in the MVP. */
-  hotkeyTranslation?: string;
-  hotkeyQuestion?: string;
+  /** 热键触发方式：toggle = 按一下开始/再按一下结束（默认）；hold = 按住说话/松手结束 */
+  hotkeyMode: HotkeyMode;
+  hotkeyTranslation: string;
+  translationTargetLanguage: TranslationTargetLanguage;
   /** 选中文字后长按说指令改写/翻译的热键；"Off" 为关闭 */
   hotkeyRewrite: string;
   /** 长按判定时长，低于它算误触 */
@@ -27,6 +33,7 @@ export interface Settings {
   minRecordMs: number;
   /** 识别语言 */
   language: string;
+  languageAutoMigrated?: boolean;
   /** 界面语言 */
   uiLanguage: UiLanguage;
   /** 界面主题：跟随系统 / 浅色 / 深色 */
@@ -196,6 +203,7 @@ export interface CaptureDiagnostics {
   issue?: string;
 }
 export interface HistoryItem {
+  translationTargetLanguage?: TranslationTargetLanguage;
   timing?: DictationTiming;
   id: string;
   at: number;
@@ -262,12 +270,14 @@ export interface SaveTextRequest {
 
 export interface StatusPayload {
   state: RecordState;
+  canRetry?: boolean;
   /** 当前采集声音的设备，不表示执行识别的设备。 */
   captureSource?: "phone" | "desktop";
   message?: string;
   partial?: string;
   /** 改写模式会话（F8 抓选区后开录）：悬浮条据此区分「改写」与普通听写/润色 */
   rewrite?: boolean;
+  translating?: boolean;
   /** 转写中但本地模型仍在冷加载：悬浮条显示「加载模型」而非「转写中」 */
   loadingModel?: boolean;
   hotkeyHold: string;

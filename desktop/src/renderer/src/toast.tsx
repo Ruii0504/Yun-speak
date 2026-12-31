@@ -33,7 +33,7 @@ function Toast() {
   const body = msg.body && (
     <span
       ref={bodyRef}
-      className={`line-clamp-3 break-words leading-5 text-slate-300 ${stacked ? "text-pretty" : ""}`}
+      className={`line-clamp-3 break-words leading-5 qs-toast-body ${stacked ? "text-pretty" : ""}`}
     >
       {msg.body}
     </span>
@@ -42,7 +42,7 @@ function Toast() {
     <button
       type="button"
       onClick={() => api.toastAction()}
-      className="shrink-0 rounded-full bg-white/10 px-2.5 py-0.5 text-[13px] text-indigo-300 hover:bg-white/20"
+      className="qs-toast-action"
     >
       {msg.actionLabel}
     </button>
@@ -53,8 +53,8 @@ function Toast() {
       <div
         onMouseEnter={() => api.toastHover(true)}
         onMouseLeave={() => api.toastHover(false)}
-        className={`flex max-w-full overflow-hidden border border-white/10 bg-[#292929] text-[14px] font-medium leading-6 tracking-[0.3px] text-[#fafafa] shadow-lg ${
-          stacked ? "flex-col gap-0.5 rounded-[20px] px-4 py-2.5" : "items-center gap-2 rounded-[28px] px-[13px] py-[5px]"
+        role="status" className={`qs-toast flex max-w-full overflow-hidden text-[14px] font-medium leading-6 ${
+          stacked ? "flex-col gap-0.5 px-4 py-2.5" : "items-center gap-2 px-[13px] py-[5px]"
         }`}
       >
         {stacked ? (

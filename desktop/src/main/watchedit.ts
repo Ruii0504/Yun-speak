@@ -348,8 +348,32 @@ function stepInsertLength(prev: string, next: string): number {
 }
 
 let current: ReturnType<typeof spawn> | null = null;
+let stopCurrent: (() => void) | null = null;
 
 let a11yHintShown = false;
+
+/** 安全关停当前输入框观察进程并清理结算定时器（幂等，不抛错）。 */
+export function stopWatch(): void {
+  const stop = stopCurrent;
+  stopCurrent = null;
+  if (stop) {
+    try {
+      stop();
+    } catch {
+      /* 进程已退出时静默忽略 */
+    }
+    return;
+  }
+  if (current) {
+    const child = current;
+    current = null;
+    try {
+      child.kill();
+    } catch {
+      /* 进程已退出时静默忽略 */
+    }
+  }
+}
 
 /**
  * 落字成功后调用：持续观察目标输入框，用户每改完一处（停顿约 1.5 秒）就把
@@ -364,8 +388,13 @@ export function watchPastedText(
 ): void {
   if (process.platform !== "win32") return;
   if (current) {
-    current.kill();
+    try {
+      current.kill();
+    } catch {
+      /* 旧进程已退出时静默忽略 */
+    }
     current = null;
+    stopCurrent = null;
   }
   const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PS_SCRIPT], {
     windowsHide: true,
@@ -378,11 +407,29 @@ export function watchPastedText(
   let pending: string | null = null;
   let settleTimer: NodeJS.Timeout | null = null;
   let bulkEdit = false;
+  let stopped = false;
   let buf = "";
+
+  const stop = (): void => {
+    stopped = true;
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+    pending = null;
+    if (current === child) current = null;
+    if (stopCurrent === stop) stopCurrent = null;
+    try {
+      child.kill();
+    } catch {
+      /* 进程已退出时静默忽略 */
+    }
+  };
+  stopCurrent = stop;
 
   const settle = (): void => {
     settleTimer = null;
-    if (baseline === null || pending === null || pending === baseline) return;
+    if (stopped || baseline === null || pending === null || pending === baseline) return;
     // 粘贴覆盖/大段改写不是逐键纠错：这一轮不学，基线照常滚动
     if (bulkEdit) {
       bulkEdit = false;
@@ -404,10 +451,12 @@ export function watchPastedText(
   };
 
   child.stdout!.on("data", (chunk: Buffer) => {
+    if (stopped) return;
     buf += chunk.toString("utf8");
     const lines = buf.split(/\r?\n/);
     buf = lines.pop() ?? "";
     for (const line of lines) {
+      if (stopped) return;
       const sep = line.indexOf("|");
       if (sep < 0) continue;
       const id = line.slice(0, sep);
@@ -450,12 +499,17 @@ export function watchPastedText(
 
   child.on("close", () => {
     if (current === child) current = null;
-    // 观察结束（或被新落字顶掉）时，把最后一轮还没结算的改动也学完
-    if (settleTimer) clearTimeout(settleTimer);
-    settle();
+    if (stopCurrent === stop) stopCurrent = null;
+    // 观察结束（或被新落字顶掉）时，把最后一轮还没结算的改动也学完；显式 stopWatch() 时直接放弃
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+    if (!stopped) settle();
   });
   child.on("error", (error) => {
     if (current === child) current = null;
+    if (stopCurrent === stop) stopCurrent = null;
     log.warn("watchPastedText helper failed", error);
   });
 }

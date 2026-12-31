@@ -5,12 +5,13 @@ import {
   decodeFrame,
   encodeFrame,
   readAsrText,
+  resolveDoubaoLanguage,
   type DoubaoIds,
   type ServerFrame,
 } from "../shared/doubao-protocol";
 import { t } from "./i18n";
 import { createBridgeWindow } from "./windows";
-import { DEFAULT_SETTINGS, getAppKeyCache, getSettings, setAppKeyCache } from "./store";
+import { LOCALE_DEFAULT_LANGUAGE, getAppKeyCache, getSettings, setAppKeyCache } from "./store";
 
 const PING_INTERVAL_MS = 5000;
 const FINAL_WAIT_MS = 2500;
@@ -168,7 +169,7 @@ export async function startDoubaoSession(
   onPartial: (text: string) => void,
 ): Promise<DoubaoSession> {
   // 豆包协议要具体语种：「自动」回落到系统语言推导的默认识别语言
-  if (language === "auto") language = DEFAULT_SETTINGS.language;
+  language = resolveDoubaoLanguage(language, LOCALE_DEFAULT_LANGUAGE);
   const settings = getSettings();
   const appKey = settings.doubaoAppKey || getAppKeyCache();
   if (!appKey) {

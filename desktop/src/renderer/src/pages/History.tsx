@@ -11,6 +11,7 @@ const PAGE_SIZE = 50;
 
 function History(props: {
   t: Translator;
+  goTranscribe?: () => void;
   history: HistoryItem[];
   setHistory: (h: HistoryItem[]) => void;
   settings: Settings;
@@ -129,12 +130,12 @@ function History(props: {
     const lines = items
       .filter((h) => h.status !== "failed")
       // 多行文本续行补两空格缩进，保持在同一列表项内，不会被解析成新的顶级条目
-      .map((h) => `- ${new Date(h.at).toLocaleString(props.settings.uiLanguage)}\n\n  ${h.text.replace(/\n/g, "\n  ")}`);
+      .map((h) => `- ${new Date(h.at).toLocaleString(t("voice.locale"))}\n\n  ${h.text.replace(/\n/g, "\n  ")}`);
     void api.saveTextFile({
       title: t("common.exportTitle"),
       fileName: `qingshuo-history-${new Date().toISOString().slice(0, 10)}.md`,
       filterName: "Markdown",
-      content: `# 轻说 · 历史记录\n\n${lines.join("\n\n")}\n`,
+      content: `# ${t("app.name")} · ${t("history.title")}\n\n${lines.join("\n\n")}\n`,
     });
   };
   // 搜索键与被搜文本都做简繁归一：繁体关键词可命中简体条目，反之亦然
@@ -160,15 +161,18 @@ function History(props: {
   }
 
   return (
-    <div className="mx-auto max-w-3xl">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="shrink-0 whitespace-nowrap text-xl font-semibold">{t("history.title")}</h1>
+    <div className="qs-workspace qs-history">
+      <div className="qs-page-bar">
+        <h1>{t("history.title")}</h1>
+        {props.goTranscribe && <button type="button" className="qs-text-action" onClick={props.goTranscribe}>{t("nav.transcribe")} ›</button>}
+      </div>
+      <div className="qs-history-toolbar">
         {/* 清空确认态接管整条工具栏（筛选/搜索/导出暂隐）：窄窗下确认文案不折行、搜索框不被压缩 */}
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
           {sourceKinds > 1 && !confirmClear && (
             <select
               className="shrink-0 rounded-xl border border-slate-200 px-2 py-1.5 text-sm text-slate-500"
-              value={sourceFilter}
+              aria-label={t("history.filterAll")} value={sourceFilter}
               onChange={(e) => setSourceFilter(e.target.value as "all" | "dictation" | "phone" | "file")}
             >
               <option value="all">{t("history.filterAll")}</option>
@@ -180,7 +184,7 @@ function History(props: {
           {props.history.length > 0 && !confirmClear && (
             <input
               className="w-40 min-w-0 rounded-xl border border-slate-200 px-3 py-1.5 text-sm"
-              placeholder={t("history.search")}
+              aria-label={t("history.search")} placeholder={t("history.search")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -188,12 +192,12 @@ function History(props: {
           {props.history.length > 0 && confirmClear && (
             <div
               role="group"
-              className="flex items-center gap-3"
+              className="flex flex-wrap items-center gap-3"
               onKeyDown={(e) => {
                 if (e.key === "Escape") clear.disarm();
               }}
             >
-              <span className="whitespace-nowrap text-sm text-slate-500">{t("history.clearConfirm")}</span>
+              <span className="text-sm text-slate-500">{t("history.clearConfirm")}</span>
               <button
                 className="shrink-0 whitespace-nowrap text-sm font-medium text-red-500 hover:text-red-600"
                 onClick={() => clear.confirm(true, () => void api.clearHistory().then(props.setHistory))}
@@ -228,7 +232,7 @@ function History(props: {
         </div>
       </div>
       {filtered.length === 0 ? (
-        <div className="mt-16 text-center text-sm text-slate-400">
+        <div className="qs-empty">
           {q ? t("history.noResults") : t("history.empty")}
           {!q && <div className="mt-1 text-xs">{t("history.emptyHint")}</div>}
         </div>
@@ -236,10 +240,10 @@ function History(props: {
         <>
           {groups.map((group) => (
           <div key={group.label}>
-            <div className="mt-6 text-sm font-medium text-slate-500">{group.label}</div>
-            <ul className="mt-2 space-y-3">
+            <div className="qs-day">{group.label}</div>
+            <ul className="qs-history-list">
               {group.items.map((item) => (
-                <li key={item.id} className="group rounded-2xl border border-slate-200 bg-white p-4">
+                <li key={item.id} className="group qs-history-line">
                   <div className="flex items-center justify-between gap-3 text-xs text-slate-400">
                     <span className="min-w-0 truncate">
                       {item.source === "file" && (
@@ -367,7 +371,7 @@ function History(props: {
                     </div>
                   )}
                   {suggest?.id === item.id && (
-                    <div className="mt-2 flex items-center gap-2 rounded-xl bg-violet-50 px-3 py-2 text-xs text-violet-700">
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl bg-violet-50 px-3 py-2 text-xs text-violet-700">
                       <span>{t("history.hotwordAsk", { word: suggest.word })}</span>
                       <button
                         className="rounded-lg bg-violet-500 px-2 py-0.5 text-white hover:bg-violet-600"
@@ -426,7 +430,7 @@ function History(props: {
       )}
       {undoDel && (
         <div
-          className="fixed bottom-6 right-6 z-10 flex items-center gap-3 rounded-full bg-slate-800 px-4 py-2 text-sm text-slate-100 shadow-lg"
+          className="qs-undo" role="status"
           onMouseEnter={() => {
             if (undoTimer.current) window.clearTimeout(undoTimer.current);
             setUndoArm(null);
@@ -435,7 +439,7 @@ function History(props: {
         >
           <span>{t("history.deleted")}</span>
           {undoArm && <UndoCountdown key={undoArm.seq} ms={undoArm.ms} />}
-          <button ref={undoBtn} className="font-medium text-indigo-300 hover:text-indigo-200" onClick={undoDelete}>
+          <button ref={undoBtn} className="font-medium underline" onClick={undoDelete}>
             {t("toast.undo")}
           </button>
         </div>

@@ -33,7 +33,7 @@ vi.mock("electron-store", async () => {
 });
 
 // Deliberately not generated from DEFAULT_SETTINGS: custom values catch accidental resets.
-type StoredSettings = Partial<Settings> & { phoneCapture?: Record<string, unknown> };
+type StoredSettings = Partial<Settings> & { hotkeyQuestion?: string; phoneCapture?: Record<string, unknown> };
 function oldSettings(): StoredSettings {
   return {
     hotkeyHold: "F9", hotkeyRewrite: "F10", hotkeyTranslation: "F6", hotkeyQuestion: "F7",
@@ -87,6 +87,59 @@ afterEach(() => {
   }
   rmSync(directory, { recursive: true, force: true });
   fixture.userData = "";
+});
+
+describe("recognition language migration", () => {
+  it("skips recursive migration writes during error notifications and retries after recovery", async () => {
+    seed({ language: "zh", quietProcessing: "adaptive", quietFallbackProcessing: "adaptive", quietFixedGainMigrated: true });
+    const app = await boot(true);
+    const notify = vi.fn(() => {
+      if (notify.mock.calls.length > 3) throw new Error("Recursive migration notification");
+      return app.getSettings().language;
+    });
+    expect(app.writes).toHaveBeenCalledTimes(1);
+    app.onPersistError(notify);
+    expect(app.writes).toHaveBeenCalledTimes(2);
+    expect(app.getSettings().language).toBe("auto");
+    expect(app.writes).toHaveBeenCalledTimes(3);
+    expect(notify.mock.results.map(result => result.value)).toEqual(["auto", "auto", "auto"]);
+    expect(readConfig().settings.language).toBe("zh");
+
+    app.writes.mockRestore();
+    expect(app.getSettings().language).toBe("auto");
+    expect(readConfig().settings).toMatchObject({ language: "auto", languageAutoMigrated: true });
+  });
+
+  it.each([
+    ["auto ", "auto"], [" ", "auto"], [" en ", "en"], ["au to", "auto"], ["au\tto", "auto"],
+  ])("normalizes stored and imported language %j", async (language, expected) => {
+    seed({ language, languageAutoMigrated: true });
+    const app = await boot();
+    expect(app.settings.language).toBe(expected);
+    expect(readConfig().settings.language).toBe(expected);
+    const imported = app.parseConfigImport(JSON.stringify({ app: "qingshuo", settings: { language } }));
+    expect(imported?.settings.language).toBe(expected);
+    expect(app.setSettings({ language }).language).toBe(expected);
+  });
+
+  it.each([undefined, "zh"])("migrates %s once and preserves a later zh choice after restart", async language => {
+    seed({ ...oldSettings(), language });
+    const app = await boot();
+    expect(app.DEFAULT_SETTINGS.language).toBe("auto");
+    expect(app.settings.language).toBe("auto");
+    expect(readConfig().settings).toMatchObject({ language: "auto", languageAutoMigrated: true });
+    expect(app.buildConfigExport().settings).not.toHaveProperty("languageAutoMigrated");
+
+    app.setSettings({ language: "zh" });
+    expect((await boot()).settings.language).toBe("zh");
+    expect(readConfig().settings).toMatchObject({ language: "zh", languageAutoMigrated: true });
+  });
+
+  it.each(["ja", "en", "ko", "yue"])("preserves %s and persists the migration marker", async language => {
+    seed({ language, quietProcessing: "adaptive", quietFallbackProcessing: "adaptive", quietFixedGainMigrated: true });
+    expect((await boot()).settings.language).toBe(language);
+    expect(readConfig().settings).toMatchObject({ language, languageAutoMigrated: true });
+  });
 });
 
 describe("desktop adaptive configuration migration", () => {
@@ -145,6 +198,8 @@ describe("desktop adaptive configuration migration", () => {
       seed({ ...oldSettings(), phoneCapture });
       const app = await boot();
       expect(app.settings.quietProcessing).toBe("adaptive");
+      expect(readConfig().settings.hotkeyQuestion).toBeUndefined();
+      expect(app.settings).not.toHaveProperty("hotkeyQuestion");
       expect(readConfig().settings.phoneCapture).toBeUndefined();
       expect(app.settings).not.toHaveProperty("phoneCapture");
       expect(app.buildConfigExport().settings).not.toHaveProperty("phoneCapture");

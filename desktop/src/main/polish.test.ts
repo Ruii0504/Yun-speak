@@ -6,7 +6,7 @@ vi.mock("./i18n", () => ({ t: (key: string) => key }));
 vi.mock("./hotwords", () => ({ correctHotwords: vi.fn((s: string) => s) }));
 vi.mock("./itn", () => ({ applyItn: vi.fn((s: string) => s) }));
 vi.mock("./punct", () => ({ punctuate: vi.fn(async () => null) }));
-import { polishText, preconnectPolish, rewriteSelection, testPolish, usesLlmPolish } from "./polish";
+import { applyModelPunctuation, localCleanup, polishText, polishTextStrict, preconnectPolish, rewriteSelection, translateText, testPolish, usesLlmPolish } from "./polish";
 import { buildPolishPayload, POLISH_PROBE_TRANSCRIPT } from "./polish-request";
 import { correctHotwords } from "./hotwords";
 import { applyItn } from "./itn";
@@ -62,6 +62,86 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("sentence endings in mixed dictation", () => {
+  it.each(["U.S.", "e.g.", "i.e.", "a.m.", "p.m.", "Ph.D."])("preserves %s next to Chinese text", abbreviation => {
+    expect(localCleanup("使用" + abbreviation + "。")).toBe("使用" + abbreviation);
+  });
+
+  it.each(["。", "．", ".", "。．"])("removes the final %s without changing Next.js", ending => {
+    expect(localCleanup("使用 Next.js" + ending)).toBe("使用 Next.js");
+    expect(localCleanup("Use Next.js.")).toBe("Use Next.js.");
+  });
+
+  it.each([
+    ["完成。.", "完成"], ["今天开会。", "今天开会"], ["用 Next.js.", "用 Next.js"],
+    ["使用 U.S.", "使用 U.S."], ["使用 U.S..", "使用 U.S."], ["使用 U.S.．。.", "使用 U.S."],
+    ["下午3p.m.", "下午3p.m."], ["下午3p.m..", "下午3p.m."],
+    ["比如 e.g.", "比如 e.g."], ["比如 e.g..", "比如 e.g."],
+  ])("cleans the sentence ending in %s", (input, expected) => {
+    expect(localCleanup(input)).toBe(expected);
+  });
+
+  it("preserves abbreviations in the punctuation fallback and model output", async () => {
+    const text = "请把这个项目的默认部署目标改成美国地区并在今天下午完成所有服务器和数据库的配置检查以及上线前的准备工作 U.S.";
+    vi.mocked(punctuate).mockResolvedValueOnce(null);
+    expect(await applyModelPunctuation(text)).toBe(text);
+    expect(punctuate).toHaveBeenCalledWith(text);
+    vi.mocked(punctuate).mockResolvedValueOnce("例如，e.g.。");
+    expect(await applyModelPunctuation("这里有一个很长的例子需要补充标点符号")).toBe("例如，e.g.");
+  });
+});
+
+describe("strict polish before translation", () => {
+  it("uses the dictation payload and strips the model wrapper", async () => {
+    fetcher.mockResolvedValue(chat('Here is the text: "Cleaned."'));
+    expect(await polishTextStrict(config(), "raw")).toBe("Cleaned.");
+    expect(payloadAt()).toEqual(buildPolishPayload(config(), "raw"));
+  });
+
+  it("times out after eight seconds", async () => {
+    vi.useFakeTimers();
+    fetcher.mockResolvedValue(stalledBody());
+    const result = polishTextStrict(config(), "raw");
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(await result).toEqual({ error: "timeout" });
+  });
+
+  it("preserves the HTTP status", async () => {
+    fetcher.mockResolvedValue(new Response("offline", { status: 503 }));
+    expect(await polishTextStrict(config(), "raw")).toEqual({ error: "http", status: 503 });
+  });
+
+  it("reports network errors", async () => {
+    fetcher.mockRejectedValue(new TypeError("fetch failed"));
+    expect(await polishTextStrict(config(), "raw")).toEqual({ error: "network" });
+  });
+
+  it.each(["", "  ", "```text\n  \n```"])("rejects empty output %j", async content => {
+    fetcher.mockResolvedValue(chat(content));
+    expect(await polishTextStrict(config(), "raw")).toEqual({ error: "empty" });
+  });
+
+  it.each(invalidReplies.filter(({ name }) => !["empty content", "whitespace content", "HTTP failure"].includes(name)))(
+    "rejects $name", async ({ name, response }) => {
+      fetcher.mockResolvedValue(response());
+      expect(await polishTextStrict(config(), "raw")).toEqual({
+        error: name === "reasoning without final text" ? "empty" : "badResponse",
+      });
+    },
+  );
+
+  it("aborts an in-flight request and skips an already cancelled request", async () => {
+    const controller = new AbortController();
+    fetcher.mockResolvedValue(stalledBody());
+    const result = polishTextStrict(config(), "raw", controller.signal);
+    await Promise.resolve();
+    controller.abort();
+    expect(await result).toEqual({ error: "aborted" });
+    expect(await polishTextStrict(config(), "raw", controller.signal)).toEqual({ error: "aborted" });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
 });
 
 describe("custom model polish", () => {
@@ -445,5 +525,74 @@ describe("eight-second polish deadline and cancellation", () => {
     expect(fallback).not.toHaveBeenCalled();
     expect(log.warn).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("voice translation", () => {
+  it.each(["```\nHello\n```", "```text\r\nTranslation: Hello\r\n```"])(
+    "removes a whole Markdown fence from %j", async content => {
+      fetcher.mockResolvedValue(chat(content));
+      expect(await translateText(config(), "source", "en")).toBe("Hello");
+    },
+  );
+
+  it("rejects an empty translation model without making a request", async () => {
+    expect(await translateText(config({ polishModel: "  " }), "source", "en")).toEqual({ error: "empty" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each(["```\n  \t\n```", "```text\r\n \r\n```", "```\n```"])(
+    "rejects blank fenced output for translation and rewrite from %j", async content => {
+      fetcher.mockResolvedValueOnce(chat(content)).mockResolvedValueOnce(chat(content));
+      expect(await translateText(config(), "source", "en")).toEqual({ error: "empty" });
+      expect(await rewriteSelection(config(), "source", "rewrite")).toEqual({ error: "empty" });
+    },
+  );
+
+  it("uses corrected source text and the target language even with polish disabled", async () => {
+    const settings = config({ polishEnabled: false, polishBaseUrl: "https://api.deepseek.com/v1", polishModel: "deepseek-flash", polishApiKey: "key", hotwords: ["Orca"] });
+    vi.mocked(correctHotwords).mockReturnValueOnce("Orca 2?");
+    fetcher.mockResolvedValue(chat("Here is the translation: “Orca 2？”"));
+    expect(await translateText(settings, "Orka 2?", "ja")).toBe("Orca 2？");
+    expect(correctHotwords).toHaveBeenCalledWith("Orka 2?", ["Orca"]);
+    expect(fetcher.mock.calls[0]![0]).toBe("https://api.deepseek.com/v1/chat/completions");
+    expect(optionsAt().headers.Authorization).toBe("Bearer key");
+    expect(payloadAt()).toMatchObject({
+      model: "deepseek-flash", thinking: { type: "disabled" },
+      messages: [{ role: "system", content: expect.stringContaining("Japanese") }, { role: "user", content: "Orca 2?" }],
+    });
+    expect(payloadAt().messages[0]!.content).toContain("answer questions");
+  });
+
+  it.each([
+    [() => chat(" "), "empty"], [() => chat("partial", "length"), "badResponse"],
+    [() => new Response("invalid"), "badResponse"], [() => Response.json({}), "badResponse"],
+    [() => new Response("offline", { status: 503 }), "http"],
+  ] as const)("classifies invalid responses without returning the source", async (response, error) => {
+    fetcher.mockResolvedValue(response());
+    expect(await translateText(config(), "source", "en")).toMatchObject({ error });
+  });
+
+  it("strips a translated heading and surrounding quotes", async () => {
+    fetcher.mockResolvedValue(chat("翻译结果如下：“你好”"));
+    expect(await translateText(config(), "Hello", "zh-CN")).toBe("你好");
+  });
+
+  it("reports a network failure", async () => {
+    fetcher.mockRejectedValue(new TypeError("fetch failed"));
+    expect(await translateText(config(), "source", "en")).toEqual({ error: "network" });
+  });
+
+  it.each(["aborted", "timeout"])("stops a stalled request on %s", async error => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    fetcher.mockImplementation(() => new Promise<Response>(() => undefined));
+    const result = translateText(config(), "source", "fr", controller.signal);
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(optionsAt().signal.aborted).toBe(false);
+    if (error === "aborted") controller.abort();
+    else await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual({ error });
+    expect(optionsAt().signal.aborted).toBe(true);
   });
 });

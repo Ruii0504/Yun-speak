@@ -2,3 +2,6 @@ node_modules/
 out/
 release/
 .electron-cache/
+
+# Optional signed Android update payload; the manifest placeholder is tracked.
+resources/android/qingshuo-mic.apk

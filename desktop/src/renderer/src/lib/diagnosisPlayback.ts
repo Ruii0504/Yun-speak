@@ -1,3 +1,4 @@
+import { getT, type Translator } from "../i18n";
 /** Drop decoded media and invalidate reads when leaving a recording or page. */
 export class DiagnosisPlayback {
   private generation = 0;
@@ -11,24 +12,24 @@ export class DiagnosisPlayback {
     }
   }
 
-  async readWav(load: () => Promise<ArrayBuffer>, available: () => boolean): Promise<DiagnosisWavClip | undefined> {
+  async readWav(load: () => Promise<ArrayBuffer>, available: () => boolean, t: Translator = getT("zh-CN", "zh-CN")): Promise<DiagnosisWavClip | undefined> {
     if (!available()) return;
     const generation = this.generation;
     try {
       const buffer = await load();
-      if (generation === this.generation && available()) return analyzeDiagnosisWav(buffer);
+      if (generation === this.generation && available()) return analyzeDiagnosisWav(buffer, t);
     } catch (error) {
       if (generation === this.generation && available()) throw error;
     }
   }
 
-  async read(load: () => Promise<string>, available: () => boolean): Promise<string | undefined> {
+  async read(load: () => Promise<string>, available: () => boolean, t: Translator = getT("zh-CN", "zh-CN")): Promise<string | undefined> {
     if (!available()) return;
     const generation = this.generation;
     try {
       const url = await load();
       if (generation !== this.generation || !available()) return;
-      if (!/^data:audio\/wav(?:;[^,]*)?,/i.test(url)) throw new Error("未收到有效的本地 WAV 音频，请刷新记录后重试。");
+      if (!/^data:audio\/wav(?:;[^,]*)?,/i.test(url)) throw new Error(t("ui.invalidAudio"));
       return url;
     } catch (error) {
       if (generation === this.generation && available()) throw error;
@@ -60,10 +61,10 @@ export interface DiagnosisWavClip {
 }
 
 /** Read uncompressed little-endian PCM or IEEE float WAV without AudioContext resampling. */
-export function analyzeDiagnosisWav(wav: ArrayBuffer): DiagnosisWavClip {
-  if (!(wav instanceof ArrayBuffer) || wav.byteLength > DIAGNOSIS_WAV_MAX_BYTES) throw new Error("WAV 文件无效或超过 48 MiB。");
+export function analyzeDiagnosisWav(wav: ArrayBuffer, t: Translator = getT("zh-CN", "zh-CN")): DiagnosisWavClip {
+  if (!(wav instanceof ArrayBuffer) || wav.byteLength > DIAGNOSIS_WAV_MAX_BYTES) throw new Error(t("ui.largeWav"));
   const view = new DataView(wav);
-  const invalid = () => new Error("无法读取 WAV。请选择完整的 PCM 或浮点 WAV 文件（最长 120 秒）。");
+  const invalid = () => new Error(t("ui.badWav"));
   if (view.byteLength < 12 || view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57415645) throw invalid();
   const end = view.getUint32(4, true) + 8;
   if (end > view.byteLength || end < 12) throw invalid();

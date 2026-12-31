@@ -1,8 +1,13 @@
-.qs-diagnosis-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; margin-bottom:28px; }
-.qs-diagnosis-heading h1 { margin:0; font-size:28px; font-weight:600; letter-spacing:-.035em; }
-.qs-diagnosis-copy, .qs-diagnosis-state { margin:12px 0; font-size:13px; line-height:1.8; overflow-wrap:anywhere; }
+.qs-diagnosis-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; margin-bottom:0; }
+.qs-diagnosis-copy, .qs-diagnosis-state { margin:8px 0; font-size:13px; line-height:1.8; overflow-wrap:anywhere; }
 .qs-diagnosis-copy { color:var(--qs-muted); }
 .qs-diagnosis-state { color:var(--qs-ink); font-weight:500; }
+.qs-diagnosis .qs-settings-sections > [aria-live]:empty { display: none; }
+.qs-diagnosis .qs-settings-sections > [aria-live]:not(:empty) { margin-block:-12px; }
+.qs-diagnosis .qs-settings-sections > [aria-live], .qs-diagnosis .qs-diagnosis-phone, .qs-diagnosis-timing-scroll { scroll-margin-top:20px; }
+.qs-diagnosis .qs-diagnosis-opt-in { cursor:pointer; color:var(--qs-ink); font-weight:550; }
+.qs-diagnosis .qs-diagnosis-copy { max-width:96ch; text-wrap:pretty; }
+.qs-diagnosis .qs-diagnosis-state { margin-top:18px; }
 .qs-diagnosis-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:16px; }
 .qs-diagnosis-list { display:flex; flex-direction:column; align-items:stretch; gap:10px; margin-top:20px; }
 .qs-diagnosis-record { justify-content:flex-start; text-align:left; border-radius:12px; }
@@ -15,15 +20,15 @@
 .qs-diagnosis audio { display:block; width:100%; max-width:480px; height:40px; margin-top:16px; }
 .qs-diagnosis-text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; line-height:1.8; }
 .qs-diagnosis-expected { box-sizing:border-box; width:100%; min-height:120px; resize:vertical; }
-.qs-diagnosis button:disabled { opacity:.55; cursor:not-allowed; }
+.qs-diagnosis button:disabled { opacity:1; cursor:not-allowed; }
 .qs-diagnosis :where(button, textarea):focus-visible { outline:2px solid var(--qs-accent); outline-offset:3px; }
 .qs-diagnosis-timing-scroll { max-width:100%; overflow-x:auto; margin-top:16px; }
 .qs-diagnosis-timing-scroll:focus-visible, .qs-diagnosis-timing-record summary:focus-visible { outline:2px solid var(--qs-accent); outline-offset:3px; }
 .qs-diagnosis-timing-table { width:100%; border-collapse:collapse; font-size:12px; line-height:1.7; font-variant-numeric:tabular-nums; }
 .qs-diagnosis-timing-table caption { text-align:left; }
-.qs-diagnosis-timing-table th, .qs-diagnosis-timing-table td { padding:10px 12px; border-bottom:1px solid var(--qs-border); text-align:left; vertical-align:top; }
-.qs-diagnosis-timing-table thead th { color:var(--qs-muted); font-weight:500; white-space:nowrap; }
-.qs-diagnosis-timing-table tbody th { font-weight:500; min-width:90px; }
+.qs-diagnosis-timing-table th, .qs-diagnosis-timing-table td { padding:10px 7px; border-bottom:1px solid var(--qs-border); text-align:left; vertical-align:top; }
+.qs-diagnosis-timing-table thead th { color:var(--qs-muted); font-weight:500; overflow-wrap:anywhere; }
+.qs-diagnosis-timing-table tbody th { font-weight:500; min-width:70px; }
 .qs-diagnosis-timing-table td { overflow-wrap:anywhere; min-width:60px; }
 .qs-diagnosis-timing-subheading { margin:24px 0 12px; font-size:14px; font-weight:600; }
 .qs-diagnosis-timing-record { padding:16px 0; border-bottom:1px solid var(--qs-border); }
@@ -31,7 +36,7 @@
 .qs-diagnosis-timing-segments { margin-top:16px; }
 .qs-diagnosis-opt-in { display:flex; align-items:flex-start; gap:8px; margin-top:16px; font-size:13px; line-height:1.7; }
 .qs-diagnosis-opt-in input { margin:4px 0 0; accent-color:var(--qs-accent); }
-.qs-diagnosis-phone { margin:20px 0; padding:16px; border:1px solid var(--qs-border); border-radius:12px; }
+.qs-diagnosis-phone { margin:20px 0; padding:18px; background:var(--qs-surface); border-radius:var(--qs-radius-reading); }
 .qs-diagnosis-phone > h3:first-child { margin-top:0; }
 .qs-diagnosis-phone input[type=file] { max-width:100%; min-width:0; font-size:12px; }
 .qs-diagnosis-phone dd, .qs-diagnosis-plot-track h4 { overflow-wrap:anywhere; }

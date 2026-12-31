@@ -42,6 +42,33 @@
   gap: 8px;
 }
 
+.qs-model-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qs-model-heading > .qs-settings-label {
+  margin: 0;
+}
+
+.qs-model-address-toggle {
+  margin-left: auto;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qs-accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.qs-model-address-toggle:hover {
+  text-decoration: underline;
+}
+
 .qs-model-key-input {
   position: relative;
   min-width: 0;

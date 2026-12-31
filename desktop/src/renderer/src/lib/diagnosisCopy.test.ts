@@ -44,7 +44,7 @@ describe("new diagnosis track copy", () => {
     }
   });
 
-  it.each(languages)("localizes every new-mode action in %s and leaves legacy wording intact", language => {
+  it.each(languages)("localizes both new and legacy actions in %s, preserving the original Simplified Chinese wording", language => {
     const t = makeTranslator(language);
     for (const mode of ["stream-replica", "highpass-gain-streaming"] as const) {
       const copy = diagnosisTrackCopy(t, mode, captured);
@@ -58,8 +58,15 @@ describe("new diagnosis track copy", () => {
       for (const value of Object.values(copy)) expect(value).not.toMatch(/diagnosis\.|\{\{/);
       if (language === "en" || language === "ko") for (const value of Object.values(copy)) expect(value).not.toMatch(/\p{Script=Han}/u);
     }
-    for (const [mode, title] of [["raw", "原音"], ["gain", "增益增强"], ["highpass-gain", "高通 + 增益增强"]] as const) {
-      expect(diagnosisTrackCopy(t, mode, captured)).toMatchObject({ title, listen: "加载" + title + "回听", playback: title + "回听", recognize: "用当前模型识别", loading: "加载中…", recognizing: "正在识别…", complete: title + "识别完成。" });
+    const [raw, gain, highpass, prefix, suffix, recognize, loading, recognizing, complete] = ({
+      "zh-CN": ["原音", "增益增强", "高通 + 增益增强", "加载", "回听", "用当前模型识别", "加载中…", "正在识别…", "识别完成。"],
+      "zh-TW": ["原音", "增益增強", "高通 + 增益增強", "載入", "回聽", "用當前模型識別", "載入中…", "正在識別…", "識別完成。"],
+      en: ["Original", "Gain boost", "High-pass + gain", "Load ", " playback", "Recognize with current model", "Loading…", "Recognizing…", " recognition complete."],
+      ja: ["原音", "ゲイン強調", "ハイパス＋ゲイン", "読み込み：", "の再生", "現在のモデルで認識", "読み込み中…", "認識中…", "の認識が完了しました。"],
+      ko: ["원음", "게인 증폭", "고역 통과 + 게인", "불러오기: ", " 재생", "현재 모델로 인식", "불러오는 중…", "인식 중…", " 인식 완료."],
+    } as const)[language];
+    for (const [mode, title] of [["raw", raw], ["gain", gain], ["highpass-gain", highpass]] as const) {
+      expect(diagnosisTrackCopy(t, mode, captured)).toMatchObject({ title, listen: prefix + title + suffix, playback: title + suffix, recognize, loading, recognizing, complete: title + complete });
     }
   });
 

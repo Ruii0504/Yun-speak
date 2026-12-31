@@ -11,8 +11,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  min-height: 90px;
-  padding: 20px 0;
+  min-height: 74px;
+  padding: 12px 0;
 }
 
 .qs-shortcut-row + .qs-shortcut-row {
@@ -40,8 +40,8 @@
 }
 
 .qs-shortcut-controls {
-  flex: 0 1 324px;
-  width: min(100%, 324px);
+  flex: 0 1 40%;
+  width: min(100%, 310px);
   min-width: 0;
 }
 
@@ -49,6 +49,62 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.qs-shortcut-mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--qs-border);
+  border-radius: var(--qs-radius-control);
+  background: var(--qs-surface);
+}
+
+.qs-shortcut-mode-option {
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: calc(var(--qs-radius-control) - 3px);
+  background: transparent;
+  color: var(--qs-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.qs-shortcut-mode-option:hover:not(:disabled) {
+  background: var(--qs-soft);
+  color: var(--qs-ink);
+}
+
+.qs-shortcut-mode-option.is-active,
+.qs-shortcut-mode-option.is-active:hover:not(:disabled) {
+  background: var(--qs-ink);
+  color: var(--qs-on-ink);
+}
+
+.qs-shortcut-mode-option:focus-visible {
+  outline: 2px solid var(--qs-accent);
+  outline-offset: 2px;
+}
+
+.qs-shortcut-mode-option:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.qs-shortcut-controls select {
+  width: 100%;
+  min-height: 48px;
+  padding: 7px 10px;
+  border: 1px solid var(--qs-border);
+  border-radius: var(--qs-radius-control);
+  background: var(--qs-surface);
+  color: var(--qs-ink);
 }
 
 .qs-shortcut-keybox {
@@ -61,7 +117,7 @@
   min-height: 48px;
   padding: 7px 10px;
   border: 1px solid var(--qs-border);
-  border-radius: 12px;
+  border-radius: var(--qs-radius-control);
   background: var(--qs-surface);
   color: var(--qs-ink);
   text-align: left;
@@ -94,7 +150,9 @@
   padding: 3px 9px;
   border: 1px solid var(--qs-border);
   border-radius: 7px;
-  background: var(--qs-canvas);
+  background: var(--qs-elevated);
+  border-bottom-width: 2px;
+  box-shadow: 0 2px 0 var(--qs-soft);
   color: var(--qs-ink);
   font: inherit;
   font-size: 13px;

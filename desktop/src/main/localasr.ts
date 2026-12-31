@@ -536,7 +536,7 @@ async function spawnServer(exe: string, model: string): Promise<void> {
   if (gen !== launchGen) throw new Error(t("error.localServerFailed"));
   const child = spawn(
     exe,
-    ["--model", modelPath(model), "--host", "127.0.0.1", "--port", String(port), "--language", "auto", "--prompt", "以下是普通话的句子。"],
+    ["--model", modelPath(model), "--host", "127.0.0.1", "--port", String(port), "--language", "auto"],
     { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
   );
   proc = child;

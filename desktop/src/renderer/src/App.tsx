@@ -9,6 +9,8 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { TranslationContext } from "./TranslationContext";
+import "./workspace.css";
 import logoUrl from "./assets/logo.svg";
 import { api, type InitPayload } from "./api";
 import { getT } from "./i18n";
@@ -27,7 +29,7 @@ import { Dictionary } from "./pages/Dictionary";
 import { Transcribe } from "./pages/Transcribe";
 import { Diagnosis } from "./pages/Diagnosis";
 import { SettingsSaveGuard } from "./lib/settingsSaveGuard";
-import { redactRecognitionError } from "./lib/recognitionConfig";
+import { localizedRecognitionError } from "./lib/recognitionConfig";
 import { SettingsPage } from "./pages/settings";
 
 type Page = "home" | "history" | "dictionary" | "transcribe" | "settings" | "diagnosis";
@@ -52,9 +54,6 @@ export default function App() {
   const saveGuard = useRef(new SettingsSaveGuard());
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState("");
-  const onCaptureChange = useCallback((capturing: boolean) => {
-    void api.suspendHotkeys(capturing).catch(() => setSettingsError("快捷键录制暂不可用，请重试。"));
-  }, []);
   // 主进程引导跳转（如改写缺润色模型时直达 设置→模型）
   const [settingsJump, setSettingsJump] = useState<string | null>(null);
   // 各页共用一个滚动容器：切页时回到顶部，否则新页会继承上一页的滚动位置从中间打开
@@ -124,16 +123,25 @@ export default function App() {
     [settings?.uiLanguage, init?.systemLocale],
   );
 
+  useEffect(() => {
+    if (!t) return;
+    document.documentElement.lang = t("voice.locale");
+    document.title = `${t("app.name")} · ${t("voice.voice")}`;
+  }, [t]);
+
+  const onCaptureChange = useCallback((capturing: boolean) => {
+    void api.suspendHotkeys(capturing).catch(() => t && setSettingsError(t("voice.shortcutError")));
+  }, [t]);
   if (!init || !settings || !status || !t || !preferences) return null;
 
   const recordingOrProcessing = !["idle", "error"].includes(status.state) || Boolean(diagnosisCapture?.source);
   const settingsLocked = recordingOrProcessing || diagnosisBusy || modelTesting || settingsSaving;
   const assertSettingsEditable = () => {
-    saveGuard.current.assertIdle();
-    if (!["idle", "error"].includes(statusRef.current?.state ?? "idle") || diagnosisCapture?.source || diagnosisBusy || modelTestPending.current) throw new Error("录音或处理进行中，请结束后再修改设置。");
+    saveGuard.current.assertIdle(t);
+    if (!["idle", "error"].includes(statusRef.current?.state ?? "idle") || diagnosisCapture?.source || diagnosisBusy || modelTestPending.current) throw new Error(t("voice.locked"));
   };
 
-  const persistSettings = async (patch: Partial<Settings>): Promise<Settings> => {
+  const persistSettings = async (patch: Partial<Settings>): Promise<boolean> => {
     assertSettingsEditable();
     return saveGuard.current.run(async () => {
       setSettingsSaving(true);
@@ -143,25 +151,28 @@ export default function App() {
         setSettings(saved);
         preferencesRef.current = createPrototypePreferences(saved);
         setPreferences(preferencesRef.current);
-        return saved;
+        return (Object.keys(patch) as (keyof Settings)[]).every(key => Object.is(saved[key], patch[key]));
       } catch (error) {
-        const detail = redactRecognitionError(error instanceof Error ? error.message : "设置保存失败，请重试。", settings, patch);
+        const detail = localizedRecognitionError(t, error instanceof Error ? error.message : t("voice.saveError"), settings, patch);
         setSettingsError(detail);
         throw new Error(detail);
       } finally { setSettingsSaving(false); }
+    }, t);
+  };
+
+  const update = (patch: Partial<Settings>): Promise<boolean> => {
+    // SenseVoice 是中/日/韩/粤模型，从英文识别切换时联动为自动检测。
+    if (patch.localModel === SENSEVOICE && settings.language === "en" && !("language" in patch)) patch = { ...patch, language: "auto" };
+    return persistSettings(patch).catch(error => {
+      setSettingsError(error instanceof Error ? error.message : t("voice.saveError"));
+      return false;
     });
   };
 
-  const update = (patch: Partial<Settings>) => {
-    // SenseVoice 是中/日/韩/粤模型，从英文识别切换时联动为自动检测。
-    if (patch.localModel === SENSEVOICE && settings.language === "en" && !("language" in patch)) patch = { ...patch, language: "auto" };
-    void persistSettings(patch).catch(error => setSettingsError(error instanceof Error ? error.message : "暂时无法修改设置。"));
-  };
-
-  const savePreferences = async (next: PrototypePreferences): Promise<void> => {
+  const savePreferences = async (next: PrototypePreferences): Promise<boolean> => {
     assertSettingsEditable();
     const patch = preferencesPatch(preferencesRef.current ?? preferences, next);
-    if (Object.keys(patch).length) await persistSettings(patch);
+    return Object.keys(patch).length === 0 || persistSettings(patch);
   };
 
   const NAV: Array<{ id: Page; label: string; icon: LucideIcon }> = [
@@ -172,14 +183,15 @@ export default function App() {
   ];
 
   return (
-    <div className="qs-shell flex h-full text-slate-800">
+    <TranslationContext.Provider value={t}>
+    <div className="qs-shell">
       {/* 顶部拖拽区 + 窗口按钮 */}
       <div
         className="qs-window-controls drag fixed inset-x-0 top-0 z-50 flex h-10 items-stretch justify-end"
         onDoubleClick={() => void api.toggleMaximize()}
       >
         <button
-          aria-label="最小化"
+          aria-label={t("voice.min")}
           className="no-drag flex w-12 items-center justify-center text-slate-400 hover:bg-slate-200 hover:text-slate-600"
           onClick={() => void api.minimize()}
         >
@@ -187,14 +199,14 @@ export default function App() {
         </button>
         <button
           className="no-drag flex w-12 items-center justify-center text-slate-400 hover:bg-slate-200 hover:text-slate-600"
-          aria-label="最大化或还原"
+          aria-label={t("voice.max")}
           onClick={() => void api.toggleMaximize()}
         >
           <Square className="h-3.5 w-3.5" />
         </button>
         <button
           className="no-drag flex w-12 items-center justify-center text-slate-400 hover:bg-red-500 hover:text-white"
-          aria-label="关闭窗口"
+          aria-label={t("voice.close")}
           onClick={() => void api.close()}
         >
           <X className="h-4 w-4" />
@@ -202,43 +214,42 @@ export default function App() {
       </div>
 
       {/* 侧边栏 */}
-      <aside className="qs-sidebar flex w-52 shrink-0 flex-col border-r border-slate-200 bg-white/70 pt-10">
-        <div className="flex items-center gap-2 px-5 pb-6">
-          <img src={logoUrl} alt="" className="h-9 w-9 rounded-xl" />
-          <div>
-            <div className="text-sm font-semibold leading-tight">{t("app.name")}</div>
-            <div className="text-xs text-slate-400">{t("app.tagline")}</div>
+      <aside className="qs-sidebar">
+        <div className="qs-brand">
+          <img src={logoUrl} alt="" className="qs-brand-mark" />
+          <div className="qs-brand-copy">
+            <div className="qs-brand-name">{t("app.name")}</div>
+            <div className="qs-brand-tagline">{t("app.tagline")}</div>
           </div>
         </div>
-        <nav className="flex flex-col gap-1 px-3">
+        <nav className="qs-nav">
           {NAV.map((item) => (
             <button
               key={item.id}
               aria-current={page === item.id ? "page" : undefined}
               onClick={() => setPage(item.id)}
-              className={`flex items-center gap-3 rounded-xl px-4 py-2.5 text-left text-sm transition-colors ${
-                page === item.id ? "bg-indigo-50 font-medium text-indigo-600" : "text-slate-600 hover:bg-slate-100"
-              }`}
+              className={`qs-nav-item ${page === item.id ? "is-active" : ""}`}
             >
               <item.icon className="h-4 w-4" strokeWidth={page === item.id ? 2.2 : 1.8} />
               {item.label}
             </button>
           ))}
         </nav>
-        <div className="mt-auto px-5 pb-4 text-xs text-slate-400">
-          <div className="qs-sidebar-signature">轻说 · 语音输入</div>
-          <div className="mt-1">v{init.version}</div>
+        <div className="qs-sidebar-footer">
+          <div className="qs-sidebar-signature">{t("app.name")} · {t("voice.voice")}</div>
+          <div className="qs-version">v{init.version}</div>
         </div>
       </aside>
 
       {/* 滚动容器从拖拽条下方开始，内容滚不进 drag 区，按钮不会被吞点击 */}
-      <main ref={mainRef} className="qs-main mt-10 min-w-0 flex-1 overflow-y-auto px-8 pb-10 pt-2">
+      <main ref={mainRef} className="qs-main">
         {page === "home" && (
           <Home
             t={t}
             settings={settings}
             doubaoReady={doubaoReady}
             stats={stats ?? init.stats}
+            status={status}
             remoteMic={<RemoteMicPanel t={t} s={settings} update={update} variant="home" />}
             setPolishEnabled={async enabled => { await persistSettings({ polishEnabled: enabled }); }}
             shortcuts={preferences.shortcuts}
@@ -259,6 +270,7 @@ export default function App() {
         )}
         {page === "history" && (
           <History
+            goTranscribe={() => setPage("transcribe")}
             t={t}
             history={history}
             setHistory={(h) => {
@@ -278,21 +290,22 @@ export default function App() {
           />
         )}
         <div hidden={page !== "diagnosis"}>
-          <Diagnosis active={page === "diagnosis"} recording={recordingOrProcessing || modelTesting} settingsSaving={settingsSaving} settings={settings} goHome={() => setPage("home")} goSettings={() => { setSettingsJump("model"); setPage("settings"); }} onBusyChange={setDiagnosisBusy} onCaptureStatus={setDiagnosisCapture} />
+          <Diagnosis systemLocale={init.systemLocale} active={page === "diagnosis"} recording={recordingOrProcessing || modelTesting} settingsSaving={settingsSaving} settings={settings} goHome={() => setPage("home")} goSettings={() => { setSettingsJump("model"); setPage("settings"); }} onBusyChange={setDiagnosisBusy} onCaptureStatus={setDiagnosisCapture} />
         </div>
         {page === "settings" && (
           <SettingsPage
+            about={{ t, version: init.version, commit: init.commit, autoUpdateCheck: settings.autoUpdateCheck }}
             value={preferences}
             locked={settingsLocked}
             saving={settingsSaving}
             onChange={savePreferences}
             error={settingsError}
-            remoteMic={<>
+            remoteMic={<div id="settings-phone">
               <RemoteMicPanel t={t} s={settings} update={update} variant="settings" />
               <div className="qs-diagnosis-actions">
-                <button type="button" className="qs-settings-button" onClick={() => setPage("diagnosis")}>在诊断中调整手机采集预设</button>
+                <button type="button" className="qs-settings-button" onClick={() => setPage("diagnosis")}>{t("voice.diagnosisPhonePreset")}</button>
               </div>
-            </>}
+            </div>}
             onTest={async (kind, config) => {
               assertSettingsEditable();
               modelTestPending.current = true;
@@ -311,5 +324,6 @@ export default function App() {
         )}
       </main>
     </div>
+    </TranslationContext.Provider>
   );
 }

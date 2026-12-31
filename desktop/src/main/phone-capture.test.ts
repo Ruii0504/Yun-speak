@@ -197,7 +197,7 @@ function phonePageFixture() {
     navigator: { onLine: true, mediaDevices: { getUserMedia: vi.fn(async () => stream) } },
     document: { hidden: false }, location: { href: "https://relay.example/m/" },
     WebSocket: function() { return socket; },
-    BASE: "/relay", LAN: false, ROOM_RE: /^[a-f0-9]{32}$/, room: "ab".repeat(16),
+    BASE: "/relay", LAN: false, USB: false, ROOM_RE: /^[a-f0-9]{32}$/, room: "ab".repeat(16),
     L: {}, WORKLET_SOURCE: "", peer: true, ws: socket, config: { protocol: 2, capturePolicy: "raw-pcm", quietMode: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     session: null, pendingPress: null, permissionPending: false, pressNumber: 0,
     nextSessionId: 101, lastSubmittedId: null, desktopState: "idle", blocked: false, fails: 0,

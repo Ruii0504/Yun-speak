@@ -1,5 +1,34 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { normalizeFireRedCaps } from "./localModels";
+
+it("starts Whisper in automatic language mode without a prompt", async () => {
+  const spawn = vi.fn(() => ({ on: vi.fn(), kill: vi.fn() }));
+  vi.doMock("electron", () => ({ app: { getPath: () => "test" } }));
+  vi.doMock("node:fs", async importOriginal => ({
+    ...await importOriginal<typeof import("node:fs")>(),
+    existsSync: () => true,
+  }));
+  vi.doMock("node:child_process", () => ({ spawn }));
+  vi.doMock("../main/download", () => ({}));
+  vi.doMock("../main/i18n", () => ({}));
+  vi.doMock("electron-log/main.js", () => ({ default: { info: vi.fn() } }));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response()));
+  const { ensureLocalServer, stopLocalServer } = await import("../main/localasr");
+  try {
+    await ensureLocalServer("tiny");
+    expect(spawn).toHaveBeenCalledWith(expect.any(String), [
+      "--model", expect.any(String), "--host", "127.0.0.1", "--port", expect.any(String), "--language", "auto",
+    ], expect.any(Object));
+  } finally {
+    stopLocalServer();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves technical abbreviations in FireRed output", () => {
+  const terms = "SDK CLI JSON HTTP HTTPS SQL UI UX AWS GCP SSH DNS TCP UDP TLS SSL HTML CSS XML YAML REST CRUD ORM CDN IDE PR CI CD JWT";
+  expect(normalizeFireRedCaps(terms)).toBe(terms);
+});
 
 describe("normalizeFireRedCaps（FireRedASR 全大写英文归一）", () => {
   it("整词全大写转小写", () => {

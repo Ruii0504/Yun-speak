@@ -1,3 +1,5 @@
+import { getT, type Translator } from "../i18n";
+
 /** A history read never owns the diagnosis/audio lock; late reads are discarded. */
 export class DictationTimingRefresh {
   private generation = 0;
@@ -21,8 +23,8 @@ export class DictationTimingRefresh {
   }
 }
 
-export function formatDictationMs(value: number | undefined): string {
+export function formatDictationMs(value: number | undefined, t: Translator = getT("zh-CN", "zh-CN")): string {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
-    ? `${Math.round(value).toLocaleString()} ms`
-    : "未记录";
+    ? `${Math.round(value).toLocaleString(t("voice.locale"))} ms`
+    : t("diagnosis.legacy.notRecorded");
 }

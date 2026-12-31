@@ -12,6 +12,8 @@ const POLISH_RULES = `你是轻说的语音提示词整理器，服务于 AI Age
 
 直接输出整理后的请求正文。不要添加“整理后的提示词如下”等引言，不解释整理过程，不用代码块包裹整段输出。
 
+严格保持输入文本原本的语言，纯英文保持纯英文，中英混说保持混说。严禁擅自将英文或其他外语翻译成中文，不得给纯英文添加中文结构标签。
+
 一、保留用户真正要做的事
 
 准确保留用户的目标、对象、范围、步骤、约束、理由、问题及交付要求。
@@ -120,7 +122,7 @@ function polishTokenBudget(text: string): number {
   return Math.max(128, Math.min(4096, Math.ceil(nonAscii * 1.5 + (text.length - nonAscii) / 3) + 48));
 }
 
-function canDisableThinking(baseUrl: string, model: string): boolean {
+export function canDisableThinking(baseUrl: string, model: string): boolean {
   if (model !== "deepseek-flash" && model !== "deepseek-v4-pro") return false;
   try {
     const url = new URL(baseUrl.trim());

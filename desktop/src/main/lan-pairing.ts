@@ -1,6 +1,10 @@
 import { X509Certificate, createPrivateKey, createPublicKey } from "node:crypto";
 import type { NetworkInterfaceInfo } from "node:os";
 
+export function isLoopbackIpv4(ip: string): boolean {
+  return ip === "127.0.0.1";
+}
+
 export function isPrivateLanIpv4(address: string): boolean {
   if (!/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(address)) return false;
   const octets = address.split(".");
@@ -40,6 +44,15 @@ export function reusableLanCertificate(key: string, cert: string, now = Date.now
 }
 
 export function lanPairingUrl(address: string, port: number, token: string, fingerprint: string): string {
-  if (!isPrivateLanIpv4(address) || !Number.isInteger(port) || port < 1 || port > 65535 || !/^[0-9a-f]{32}$/.test(token) || !/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error("无效的局域网配对参数");
+  if (!isPrivateLanIpv4(address)) throw new Error("无效的局域网配对参数");
+  return pairingUrl(address, port, token, fingerprint);
+}
+
+export function usbPairingUrl(port: number, token: string, fingerprint: string): string {
+  return pairingUrl("127.0.0.1", port, token, fingerprint);
+}
+
+function pairingUrl(address: string, port: number, token: string, fingerprint: string): string {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[0-9a-f]{32}$/.test(token) || !/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error("无效的局域网配对参数");
   return "https://" + address + ":" + port + "/?t=" + token + "#fp=" + fingerprint;
 }

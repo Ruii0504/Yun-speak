@@ -1,3 +1,4 @@
+import { useTranslation } from "../../TranslationContext";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type MicDevice } from "../../api";
 import type { PrototypeAudioState } from "./prototypeTypes";
@@ -20,30 +21,31 @@ function queueMicrophone(action: () => Promise<void>): Promise<void> {
   return result;
 }
 
-function microphoneError(error: unknown, fallback: string): string {
+function microphoneError(t: ReturnType<typeof useTranslation>, error: unknown, fallback: string): string {
   const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? "");
   if (/@micDenied|NotAllowedError|PermissionDenied|permission[\s_-]*denied|permission dismissed|SecurityError|权限|拒绝访问/i.test(detail)) {
-    return "无法访问麦克风，请在系统隐私设置中允许此应用使用麦克风后重试。";
+    return t("ui.micDenied");
   }
   if (/@micNotFound|NotFoundError|DevicesNotFound|OverconstrainedError|ConstraintNotSatisfied|device.*not.*found|设备.*(断开|不存在|不可用)/i.test(detail)) {
-    return "所选麦克风不可用，请检查连接并刷新设备列表后重新选择。";
+    return t("ui.micRemoved");
   }
   if (/@micBusy|@micInUse|NotReadableError|TrackStartError|could not start audio|device.*(busy|in use)|占用/i.test(detail)) {
-    return "无法启动麦克风，请关闭占用设备的应用后重试。";
+    return t("ui.micBusy");
   }
   if (/recording|dictation|口述|正在.*(录音|语音输入)/i.test(detail)) {
-    return "正在语音输入，请结束录音后再测试麦克风。";
+    return t("ui.micInUse");
   }
   if (/@micUnavailable|recorder.*(unavailable|not.*ready)|录音(服务|窗口|设备).*(未就绪|不可用)/i.test(detail)) {
-    return "录音服务尚未就绪，请稍后重试。";
+    return t("ui.micNotReady");
   }
   if (/timeout|timed out|超时/i.test(detail)) {
-    return "麦克风响应超时，请检查设备及权限后重试。";
+    return t("ui.micTimeout");
   }
   return fallback;
 }
 
 export function useMicrophonePreferences(value: PrototypeAudioState, onChange: AudioChange) {
+  const t = useTranslation();
   const [devices, setDevices] = useState<MicDevice[]>([]);
   const [deviceStatus, setDeviceStatus] = useState<DeviceStatus>("loading");
   const [deviceError, setDeviceError] = useState("");
@@ -106,7 +108,7 @@ export function useMicrophonePreferences(value: PrototypeAudioState, onChange: A
     } catch (failure) {
       if (mounted.current && request === listRequest.current) {
         setDeviceStatus("error");
-        setDeviceError(microphoneError(failure, "无法读取麦克风列表，请刷新重试。"));
+        setDeviceError(microphoneError(t, failure, t("ui.micListError")));
       }
       throw failure;
     }
@@ -162,7 +164,7 @@ export function useMicrophonePreferences(value: PrototypeAudioState, onChange: A
       if (mounted.current && task === operation.current) setPhase("idle");
     }).catch((failure: unknown) => {
       if (mounted.current && task === operation.current) {
-        setError(microphoneError(failure, "停止麦克风测试失败，请重试停止。"));
+        setError(microphoneError(t, failure, t("ui.stopError")));
         setPhase("stopError");
       }
     }).finally(() => {
@@ -183,7 +185,7 @@ export function useMicrophonePreferences(value: PrototypeAudioState, onChange: A
       if (mounted.current && task === operation.current) setPhase("idle");
     } catch (failure) {
       if (mounted.current && task === operation.current) {
-        setError(microphoneError(failure, session.current?.requested ? "停止麦克风测试失败，请重试停止。" : "麦克风设置保存失败，请重新选择。"));
+        setError(microphoneError(t, failure, session.current?.requested ? t("ui.stopError") : t("ui.micSaveError")));
         setPhase(session.current?.requested ? "stopError" : "idle");
       }
     } finally {
@@ -198,7 +200,7 @@ export function useMicrophonePreferences(value: PrototypeAudioState, onChange: A
     setError("");
     clearLevel();
     const previous = session.current;
-    let failureMessage = "麦克风测试未能启动，请检查设备及权限后重试。";
+    let failureMessage = t("ui.startError");
     setPhase(previous?.requested ? "stopping" : "starting");
     try {
       if (previous?.requested) {
@@ -211,11 +213,11 @@ export function useMicrophonePreferences(value: PrototypeAudioState, onChange: A
       const list = await loadDevices();
       if (!mounted.current || task !== operation.current || current.cancelled) return;
       if (current.deviceId && !list.some(device => device.deviceId === current.deviceId)) {
-        throw new Error("所选设备已断开或不可用，请重新选择麦克风。");
+        throw new Error(t("ui.micDetached"));
       }
-      failureMessage = "麦克风设置保存失败，尚未启动测试，请重试。";
+      failureMessage = t("ui.notStarted");
       await latest.current.onChange({ ...latest.current.value, deviceId: current.deviceId });
-      failureMessage = "麦克风测试未能启动，请检查设备及权限后重试。";
+      failureMessage = t("ui.startError");
       if (!mounted.current || task !== operation.current || current.cancelled) return;
       await queueMicrophone(async () => {
         if (!mounted.current || current.cancelled || task !== operation.current) return;
@@ -232,7 +234,7 @@ export function useMicrophonePreferences(value: PrototypeAudioState, onChange: A
     } catch (failure) {
       if (!mounted.current || task !== operation.current) return;
       if (previous?.requested) {
-        setError(microphoneError(failure, "停止麦克风测试失败，请重试停止。"));
+        setError(microphoneError(t, failure, t("ui.stopError")));
         setPhase("stopError");
         return;
       }
@@ -243,8 +245,8 @@ export function useMicrophonePreferences(value: PrototypeAudioState, onChange: A
         cleanupFailed = true;
       }
       if (mounted.current && task === operation.current) {
-        const message = microphoneError(failure, failureMessage);
-        setError(cleanupFailed ? `${message} 停止测试失败，请重试停止。` : message);
+        const message = microphoneError(t, failure, failureMessage);
+        setError(cleanupFailed ? `${message} ${t("ui.stopError")}` : message);
         setPhase(cleanupFailed ? "stopError" : "idle");
       }
     } finally {

@@ -1,9 +1,18 @@
-import { vi, describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// watchedit 顶层是 PowerShell 观察器（electron-log + child_process），单测只取纯 diff 逻辑
+const spawnMocks = vi.hoisted(() => ({
+  children: [] as Array<EventEmitter & { stdout: EventEmitter; kill: ReturnType<typeof vi.fn> }>,
+  spawn: vi.fn(),
+}));
+
 vi.mock("electron-log/main.js", () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("node:child_process", () => ({
+  spawn: (...args: unknown[]) => spawnMocks.spawn(...args),
+}));
 
-import { extractCorrections } from "./watchedit";
+import { extractCorrections, stopWatch, watchPastedText } from "./watchedit";
 
 describe("extractCorrections", () => {
   it("无改动返回空", () => {
@@ -31,5 +40,69 @@ describe("extractCorrections", () => {
     const before = "今天下午三点在会议室讨论项目进度和预算安排";
     const after = "明天上午十点于大礼堂宣布年度计划与人事调整";
     expect(extractCorrections(before, after)).toEqual([]);
+  });
+});
+
+describe("stopWatch", () => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+
+  beforeEach(() => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    vi.useFakeTimers();
+    spawnMocks.children = [];
+    spawnMocks.spawn.mockReset();
+    spawnMocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        kill: vi.fn(),
+      });
+      spawnMocks.children.push(child);
+      return child;
+    });
+  });
+
+  afterEach(() => {
+    stopWatch();
+    if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
+    vi.useRealTimers();
+  });
+
+  it("kills the active watcher, clears settleTimer, suppresses close-time learning, and is idempotent", () => {
+    const onLearn = vi.fn();
+    watchPastedText("给我答复", onLearn);
+    expect(spawnMocks.children).toHaveLength(1);
+    const child = spawnMocks.children[0]!;
+
+    const emitSample = (text: string) => {
+      child.stdout.emit("data", Buffer.from(`ctrl-1|${Buffer.from(text, "utf8").toString("base64")}\n`, "utf8"));
+    };
+    emitSample("给我答复");
+    emitSample("给我回执");
+    expect(vi.getTimerCount()).toBe(1);
+
+    stopWatch();
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Child closing after stopWatch must not flush the pending edit into onLearn.
+    child.emit("close");
+    vi.advanceTimersByTime(5000);
+    expect(onLearn).not.toHaveBeenCalled();
+
+    // Repeated calls when idle or when kill throws remain safe and idempotent.
+    expect(() => stopWatch()).not.toThrow();
+
+    watchPastedText("给我答复", onLearn);
+    const throwingChild = spawnMocks.children[1]!;
+    throwingChild.kill.mockImplementation(() => {
+      throw new Error("ESRCH");
+    });
+    expect(() => stopWatch()).not.toThrow();
+    expect(() => stopWatch()).not.toThrow();
+  });
+
+  it("is wired into applySettingsPatch when autoLearn is disabled", () => {
+    const main = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    expect(main).toMatch(/if\s*\(\s*"autoLearn"\s+in\s+patch\s*&&\s*!next\.autoLearn\s*\)\s*stopWatch\(\s*\)/);
   });
 });

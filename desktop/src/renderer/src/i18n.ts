@@ -1,3 +1,5 @@
+import { LANGUAGE_COLUMN, WORKSPACE_COPY, type WorkspaceKey } from "./workspaceCopy";
+import { VOICE_COPY, type VoiceKey } from "./voiceCopy";
 import { makeTranslator, resolveLanguage, type Translator as SharedTranslator } from "../../shared/i18n";
 import type { UiLanguage } from "../../shared/types";
 
@@ -7,6 +9,11 @@ export const PRODUCT_NAME = "轻说";
 const LAN_COPY = {
   "zh-CN": {
     "remoteMic.address": "电脑连接地址",
+    "remoteMic.usb": "USB 数据线直连（127.0.0.1）",
+    "remoteMic.usbSteps": "用 USB 数据线连接手机，开启 USB 调试，在电脑上运行以下命令，然后扫码。",
+    "remoteMic.copyCommand": "复制命令",
+    "remoteMic.commandCopied": "已复制命令",
+    "remoteMic.commandCopyFailed": "复制失败，请手动复制命令。",
     "remoteMic.link": "备用完整链接",
     "remoteMic.copy": "复制完整链接",
     "remoteMic.copied": "已复制完整链接",
@@ -21,6 +28,11 @@ const LAN_COPY = {
   },
   "zh-TW": {
     "remoteMic.address": "電腦連接位址",
+    "remoteMic.usb": "USB 傳輸線直連（127.0.0.1）",
+    "remoteMic.usbSteps": "用 USB 傳輸線連接手機，開啟 USB 偵錯，在電腦上執行以下指令，然後掃碼。",
+    "remoteMic.copyCommand": "複製指令",
+    "remoteMic.commandCopied": "已複製指令",
+    "remoteMic.commandCopyFailed": "複製失敗，請手動複製指令。",
     "remoteMic.link": "備用完整連結",
     "remoteMic.copy": "複製完整連結",
     "remoteMic.copied": "已複製完整連結",
@@ -35,6 +47,11 @@ const LAN_COPY = {
   },
   "en": {
     "remoteMic.address": "Computer connection address",
+    "remoteMic.usb": "Direct USB connection (127.0.0.1)",
+    "remoteMic.usbSteps": "Connect the phone by USB, enable USB debugging, run this command on your computer, then scan the QR code.",
+    "remoteMic.copyCommand": "Copy command",
+    "remoteMic.commandCopied": "Command copied",
+    "remoteMic.commandCopyFailed": "Copy failed. Copy the command manually.",
     "remoteMic.link": "Full connection link",
     "remoteMic.copy": "Copy full link",
     "remoteMic.copied": "Full link copied",
@@ -49,6 +66,11 @@ const LAN_COPY = {
   },
   "ja": {
     "remoteMic.address": "PC の接続アドレス",
+    "remoteMic.usb": "USB ケーブルで直接接続（127.0.0.1）",
+    "remoteMic.usbSteps": "スマホを USB ケーブルで接続し、USB デバッグを有効にします。PC で次のコマンドを実行してから QR コードを読み取ります。",
+    "remoteMic.copyCommand": "コマンドをコピー",
+    "remoteMic.commandCopied": "コマンドをコピーしました",
+    "remoteMic.commandCopyFailed": "コピーできません。コマンドを手動でコピーしてください。",
     "remoteMic.link": "完全な接続リンク",
     "remoteMic.copy": "リンク全体をコピー",
     "remoteMic.copied": "コピーしました",
@@ -63,6 +85,11 @@ const LAN_COPY = {
   },
   "ko": {
     "remoteMic.address": "컴퓨터 연결 주소",
+    "remoteMic.usb": "USB 케이블 직접 연결 (127.0.0.1)",
+    "remoteMic.usbSteps": "USB 케이블로 휴대폰을 연결하고 USB 디버깅을 켜세요. 컴퓨터에서 다음 명령을 실행한 후 QR 코드를 스캔하세요.",
+    "remoteMic.copyCommand": "명령 복사",
+    "remoteMic.commandCopied": "명령이 복사되었습니다.",
+    "remoteMic.commandCopyFailed": "복사하지 못했습니다. 명령을 직접 복사하세요.",
     "remoteMic.link": "전체 연결 링크",
     "remoteMic.copy": "전체 링크 복사",
     "remoteMic.copied": "전체 링크 복사됨",
@@ -117,7 +144,7 @@ export const DIAGNOSIS_EXPORT_COPY = {
 } as const;
 type DiagnosisExportKey = keyof typeof DIAGNOSIS_EXPORT_COPY["en"];
 
-export type Translator = (key: Parameters<SharedTranslator>[0] | RemoteMicKey | DiagnosisExportKey, vars?: Record<string, string | number>) => string;
+export type Translator = (key: Parameters<SharedTranslator>[0] | RemoteMicKey | DiagnosisExportKey | WorkspaceKey | VoiceKey | "voice.locale", vars?: Record<string, string | number>) => string;
 
 const FRONTEND_COPY: Record<Exclude<UiLanguage, "system">, Partial<Record<Parameters<SharedTranslator>[0], string>>> = {
   "zh-CN": {
@@ -161,12 +188,21 @@ export function getT(uiLanguage: UiLanguage, systemLocale: string): Translator {
   const lang = resolveLanguage(uiLanguage, systemLocale);
   const translate = makeTranslator(lang);
   return (key, vars) => {
+    if (key.startsWith("ui.")) {
+      const text = WORKSPACE_COPY[key as WorkspaceKey][LANGUAGE_COLUMN[lang]];
+      return text.replace(/\{(\w+)\}/g, (match, name: string) => String(vars?.[name] ?? match));
+    }
     if (key.startsWith("diagnosis.export.")) {
       const text = DIAGNOSIS_EXPORT_COPY[lang][key as DiagnosisExportKey];
       return text.replace(/\{(\w+)\}/g, (match, name: string) => String(vars?.[name] ?? match));
     }
     if (key === "app.name") return PRODUCT_NAME;
-    if (key === "app.tagline") return "让表达轻一点";
+    if (key === "app.tagline") return VOICE_COPY[lang]["voice.tag"];
+    if (key === "voice.locale") return lang;
+    if (key.startsWith("voice.")) {
+      const localized = VOICE_COPY[lang as Exclude<UiLanguage, "system">] as Record<string, string>;
+      return (localized[key] ?? key).replace(/\{(\w+)\}/g, (match: string, name: string) => String(vars?.[name] ?? match));
+    }
     if (key.startsWith("remoteMic.")) return LAN_COPY[lang][key as RemoteMicKey];
     const sharedKey = key as Parameters<SharedTranslator>[0];
     const overrides = FRONTEND_COPY[lang];

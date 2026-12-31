@@ -85,7 +85,8 @@ function UpdateCard(props: { t: Translator; info: UpdateInfo; state: UpdateState
 /** 关于页的检查状态：idle = 未检查（自动检查关闭时的初始态），checking = 请求中，其余为主进程回传的四态 */
 type CheckView = { status: "idle" } | { status: "checking" } | UpdateCheck;
 
-function AboutTab(props: { t: Translator; version: string; commit: string; autoUpdateCheck: boolean }) {
+export interface AboutProps { t: Translator; version: string; commit: string; autoUpdateCheck: boolean }
+function AboutTab(props: AboutProps) {
   const { t } = props;
   const [check, setCheck] = useState<CheckView>({ status: "idle" });
   const [upState, setUpState] = useState<UpdateState | null>(null);
@@ -117,7 +118,7 @@ function AboutTab(props: { t: Translator; version: string; commit: string; autoU
   const checking = check.status === "checking";
   return (
     <>
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="qs-about-section">
         <div className="font-medium">{t("settings.about.version")}</div>
         <Row label={`${t("app.name")} ${props.version} (${props.commit})`}>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -168,16 +169,16 @@ function AboutTab(props: { t: Translator; version: string; commit: string; autoU
         </Row>
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
-        <div className="font-medium">关于轻说</div>
-        <p className="mt-2 text-sm leading-relaxed text-slate-500">让表达轻一点。按下快捷键，把想法说成文字。</p>
+      <section className="qs-about-section">
+        <div className="font-medium">{t("ui.about")}</div>
+        <p className="mt-2 text-sm leading-relaxed text-slate-500">{t("ui.aboutHelp")}</p>
         <details className="mt-4 text-xs text-slate-400">
-          <summary className="cursor-pointer">第三方开源许可</summary>
-          <p className="mt-2 leading-relaxed">本项目包含 MIT 许可的开源组件，许可证与必要版权声明保留在项目 LICENSE 中。</p>
+          <summary className="cursor-pointer">{t("ui.licenses")}</summary>
+          <p className="mt-2 leading-relaxed">{t("ui.licenseHelp")}</p>
         </details>
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="qs-about-section">
         <div className="font-medium">{t("settings.about.privacy")}</div>
         <div className="mt-1 text-xs text-slate-400">{t("settings.about.privacyDesc")}</div>
       </section>

@@ -1,19 +1,24 @@
+import { useTranslation } from "../../TranslationContext";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import { Keyboard } from "lucide-react";
 import { shortcutKeyLabel, shortcutLabel } from "./prototypeTypes";
 import type { ShortcutAction, ShortcutMap } from "./prototypeTypes";
+import { TRANSLATION_TARGET_LANGUAGES, type HotkeyMode, type TranslationTargetLanguage } from "../../../../shared/types";
 import "./ShortcutSection.css";
 
-const ACTIONS: { id: ShortcutAction; label: string; description: string }[] = [
-  { id: "dictation", label: "口述", description: "按住快捷键录音，松开后将文字输入到光标处。" },
-  { id: "translation", label: "翻译", description: "翻译功能尚未启用。" },
-  { id: "question", label: "问任何问题", description: "问答功能尚未启用。" },
-];
+const LANGUAGE_LABELS: Record<TranslationTargetLanguage, string> = {
+  en: "English", "zh-CN": "简体中文", "zh-TW": "繁體中文", ja: "日本語",
+  ko: "한국어", fr: "Français", de: "Deutsch", es: "Español",
+};
+
 const MODIFIER_ORDER = [
   "AltLeft", "AltRight", "ControlLeft", "ControlRight",
   "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight",
 ];
+
+// 主进程热键挂起兜底超时为 20 秒，编辑态每 10 秒续期避免长停留误触发全局热键。
+const CAPTURE_SUSPEND_RENEW_MS = 10_000;
 
 function orderedCodes(codes: Iterable<string>): string[] {
   return [...new Set(codes)].sort((left, right) => {
@@ -31,11 +36,20 @@ function sameShortcut(left: string[], right: string[]): boolean {
   return a.length === b.length && a.every((code, index) => code === b[index]);
 }
 
-export function ShortcutSection({ value, onChange, onCaptureChange }: {
+export function ShortcutSection({ value, mode, translationTargetLanguage, onTargetLanguageChange, onChange, onModeChange, onCaptureChange }: {
   value: ShortcutMap;
+  mode: HotkeyMode;
+  translationTargetLanguage: TranslationTargetLanguage;
+  onTargetLanguageChange: (language: TranslationTargetLanguage) => void;
   onChange: (value: ShortcutMap) => void;
+  onModeChange: (mode: HotkeyMode) => void;
   onCaptureChange?: (capturing: boolean) => void;
 }) {
+  const t = useTranslation();
+  const ACTIONS: { id: ShortcutAction; label: string; description: string }[] = [
+    { id: "dictation", label: t("ui.dictate"), description: t(mode === "hold" ? "ui.dictateHoldHelp" : "ui.dictateHelp") },
+    { id: "translation", label: t("ui.translate"), description: t("ui.translateHelp") },
+  ];
   const [capturing, setCapturing] = useState<ShortcutAction | null>(null);
   const [draft, setDraft] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +63,13 @@ export function ShortcutSection({ value, onChange, onCaptureChange }: {
   useEffect(() => {
     if (!captureActive) return;
     onCaptureChange?.(true);
-    return () => onCaptureChange?.(false);
+    const timer = window.setInterval(() => {
+      onCaptureChange?.(true);
+    }, CAPTURE_SUSPEND_RENEW_MS);
+    return () => {
+      window.clearInterval(timer);
+      onCaptureChange?.(false);
+    };
   }, [captureActive, onCaptureChange]);
 
   function clearCapture() {
@@ -94,7 +114,7 @@ export function ShortcutSection({ value, onChange, onCaptureChange }: {
     if (!next.length) return;
     const conflict = ACTIONS.find(action => action.id !== capturing && sameShortcut(next, value[action.id]));
     if (conflict) {
-      setError(`与“${conflict.label}”快捷键重复，请重新输入`);
+      setError(t("ui.conflict", { name: conflict.label }));
       return;
     }
     onChange({ ...value, [capturing]: next });
@@ -159,12 +179,39 @@ export function ShortcutSection({ value, onChange, onCaptureChange }: {
     <section id="settings-shortcuts" className="qs-settings-section qs-shortcut-section" aria-labelledby="qs-shortcut-heading">
       <h2 id="qs-shortcut-heading" className="qs-settings-section-heading">
         <Keyboard size={19} aria-hidden="true" />
-        快捷键
+        {t("ui.shortcuts")}
       </h2>
       <p id="qs-shortcut-instructions" className="qs-shortcut-sr-only">
-        按下按键或鼠标按钮，全部松开后保存。Esc 取消，Tab 离开编辑。
+        {t("ui.shortcutHelp")}
       </p>
       <div className="qs-shortcut-rows">
+        <div className="qs-settings-row qs-shortcut-row">
+          <div className="qs-shortcut-copy">
+            <span id="qs-shortcut-label-mode" className="qs-shortcut-label">{t("ui.hotkeyMode")}</span>
+            <p id="qs-shortcut-description-mode" className="qs-shortcut-description">{t("ui.hotkeyModeHelp")}</p>
+          </div>
+          <div className="qs-shortcut-controls">
+            <div
+              className="qs-shortcut-mode"
+              role="radiogroup"
+              aria-labelledby="qs-shortcut-label-mode"
+              aria-describedby="qs-shortcut-description-mode"
+            >
+              {(["toggle", "hold"] as const).map(option => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === option}
+                  className={`qs-shortcut-mode-option${mode === option ? " is-active" : ""}`}
+                  onClick={() => { if (mode !== option) onModeChange(option); }}
+                >
+                  {t(option === "toggle" ? "ui.hotkeyModeToggle" : "ui.hotkeyModeHold")}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
         {ACTIONS.map(action => {
           const active = capturing === action.id;
           const codes = active ? draft : value[action.id];
@@ -181,11 +228,11 @@ export function ShortcutSection({ value, onChange, onCaptureChange }: {
                     ref={element => { if (element) buttons.current[action.id] = element; }}
                     type="button"
                     className={`qs-shortcut-keybox${active ? " qs-shortcut-keybox-capturing" : ""}${active && error ? " qs-shortcut-keybox-error" : ""}`}
-                    aria-label={active ? `更改${action.label}快捷键，${codes.length ? shortcutLabel(codes) : "等待输入"}` : `更改${action.label}快捷键，当前 ${shortcutLabel(codes)}`}
+                    aria-label={active ? t("ui.editing", { name: action.label, binding: codes.length ? shortcutLabel(codes, t) : t("ui.waiting") }) : t("ui.changeBinding", { name: action.label, binding: shortcutLabel(codes, t) })}
                     aria-describedby={`qs-shortcut-description-${action.id}${active ? ` qs-shortcut-instructions${error ? ` ${errorId}` : ""}` : ""}`}
                     aria-pressed={active}
                     aria-invalid={active && !!error ? true : undefined}
-                    title={active ? "Esc 取消" : "更改快捷键"}
+                    title={active ? t("ui.escape") : t("ui.changeShortcut")}
                     onClick={event => {
                       if (ignoreMouseClick.current && event.detail > 0) {
                         ignoreMouseClick.current = false;
@@ -205,15 +252,15 @@ export function ShortcutSection({ value, onChange, onCaptureChange }: {
                     }}
                   >
                     {active && !codes.length
-                      ? <span className="qs-shortcut-placeholder">按下按键或鼠标按钮</span>
-                      : codes.map(code => <kbd key={code} className="qs-shortcut-key">{shortcutKeyLabel(code)}</kbd>)}
+                      ? <span className="qs-shortcut-placeholder">{t("ui.press")}</span>
+                      : codes.map(code => <kbd key={code} className="qs-shortcut-key">{shortcutKeyLabel(code, t)}</kbd>)}
                   </button>
                   {active && (
                     <button
                       type="button"
                       className="qs-settings-icon-button qs-shortcut-cancel"
                       data-shortcut-cancel={action.id}
-                      aria-label={`取消更改${action.label}快捷键`}
+                      aria-label={t("ui.cancelBinding", { name: action.label })}
                       onClick={() => {
                         clearCapture();
                         buttons.current[action.id]?.focus({ preventScroll: true });
@@ -228,7 +275,7 @@ export function ShortcutSection({ value, onChange, onCaptureChange }: {
                       onBlur={event => {
                         if (event.relatedTarget !== buttons.current[action.id]) clearCapture();
                       }}
-                    >取消</button>
+                    >{t("common.cancel")}</button>
                   )}
                 </div>
                 {active && error && <p id={errorId} className="qs-shortcut-error" role="alert">{error}</p>}
@@ -236,6 +283,24 @@ export function ShortcutSection({ value, onChange, onCaptureChange }: {
             </div>
           );
         })}
+        <div className="qs-settings-row qs-shortcut-row">
+          <div className="qs-shortcut-copy">
+            <label htmlFor="qs-translation-language" className="qs-shortcut-label">{t("ui.translationTargetLanguage")}</label>
+            <p id="qs-translation-help" className="qs-shortcut-description">{t("ui.translationTargetLanguageHelp")}</p>
+          </div>
+          <div className="qs-shortcut-controls">
+            <select
+              id="qs-translation-language"
+              aria-describedby="qs-translation-help"
+              value={translationTargetLanguage}
+              onChange={event => onTargetLanguageChange(event.target.value as TranslationTargetLanguage)}
+            >
+              {TRANSLATION_TARGET_LANGUAGES.map(language => (
+                <option key={language} value={language}>{LANGUAGE_LABELS[language]}</option>
+              ))}
+            </select>
+          </div>
+        </div>
       </div>
     </section>
   );

@@ -55,6 +55,8 @@ export function isFireRedModel(model: string): boolean {
  */
 const ACRONYM_KEEP = new Set([
   "AI", "API", "APP", "CEO", "COO", "CTO", "CPU", "GPU", "GPS", "GPT", "HR", "ID", "IT", "KPI",
+  "SDK", "CLI", "JSON", "HTTP", "HTTPS", "SQL", "UI", "UX", "AWS", "GCP", "SSH", "DNS", "TCP", "UDP",
+  "TLS", "SSL", "HTML", "CSS", "XML", "YAML", "REST", "CRUD", "ORM", "CDN", "IDE", "PR", "CI", "CD", "JWT",
   "LLM", "OK", "OS", "PDF", "PPT", "PS", "QQ", "USB", "URL", "VIP", "VS",
 ]);
 

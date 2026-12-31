@@ -1,7 +1,7 @@
 {
   "name": "qingshuo",
   "productName": "轻说",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Hold a hotkey to speak, release to drop text at the cursor of any Windows app",
   "author": "yun-speak",
@@ -45,6 +45,7 @@
     "electron": "43.6.0",
     "electron-builder": "26.15.3",
     "electron-vite": "5.0.0",
+    "jsdom": "26.1.0",
     "opencc-js": "^1.0.5",
     "react": "19.2.8",
     "react-dom": "19.2.8",

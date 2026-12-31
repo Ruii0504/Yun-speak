@@ -10,6 +10,11 @@ extraResources:
     to: qingshuo.ico
   - from: ../LICENSE
     to: LICENSE.THIRD-PARTY.txt
+  - from: resources/android
+    to: android
+    filter:
+      - update.json
+      - qingshuo-mic.apk
 directories:
   buildResources: build
   output: release

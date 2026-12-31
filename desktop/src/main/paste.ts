@@ -93,11 +93,15 @@ async function waitModifiersReleased(): Promise<boolean> {
   return !win32.modifiersDown();
 }
 
+/** 跨 pasteText 与 copySelection 共享的剪贴板操作代数，防止旧的 350ms 还原定时覆盖新操作 */
+let clipboardOpSeq = 0;
+
 /**
  * 读取当前前台窗口的选中文字：清空剪贴板 → 发 Ctrl/Cmd+C → 读回。
  * 没有选中时剪贴板不会被写入，返回空串；原剪贴板内容会还原。
  */
 export async function copySelection(): Promise<string> {
+  clipboardOpSeq++;
   const previous = clipboard.readText();
   const probe = `\u200b qingshuo-probe ${randomUUID()}`;
   clipboard.writeText(probe);
@@ -112,6 +116,7 @@ export async function copySelection(): Promise<string> {
 
 /** 返回是否真的发出了粘贴；修饰键超时未发时文字留在剪贴板供手动粘贴 */
 export async function pasteText(text: string, canPaste: () => boolean = () => true): Promise<boolean> {
+  const opSeq = ++clipboardOpSeq;
   const prevText = clipboard.readText();
   // 文本为空时快照图片剪贴板（如截图后立刻口述），文件列表等其余格式不保
   const prevImage = prevText ? null : clipboard.readImage();
@@ -119,8 +124,9 @@ export async function pasteText(text: string, canPaste: () => boolean = () => tr
   await sleep(60);
   if (!(await waitModifiersReleased()) || !canPaste()) return false;
   await sendShortcut(VK_V, "v");
-  // 等目标程序完成粘贴再还原，太快还原会粘到旧内容
+  // 等目标程序完成粘贴再还原，太快还原会粘到旧内容；若期间触发了新的剪贴板操作则跳过旧还原
   setTimeout(() => {
+    if (clipboardOpSeq !== opSeq) return;
     if (clipboard.readText() !== text) return;
     if (prevText) clipboard.writeText(prevText);
     else if (prevImage && !prevImage.isEmpty()) clipboard.writeImage(prevImage);

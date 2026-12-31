@@ -28,8 +28,8 @@ import { matchesHotkeyBinding, parseHotkeyBinding, sameHotkeyBinding } from "./h
 let handlers: HotkeyHandlers;
 let manager: HotkeyManager;
 const delay = 120;
-function configure(hold = "RightAlt+RightCtrl", rewrite = "Off"): void {
-  manager.configure(hold, delay, rewrite);
+function configure(hold = "RightAlt+RightCtrl", rewrite = "Off", mode: "toggle" | "hold" = "hold"): void {
+  manager.configure(hold, delay, rewrite, "Off", mode);
 }
 function down(keycode: number, altKey = false): void {
   uIOhook.emit("keydown", { keycode, time: Date.now(), altKey });
@@ -49,7 +49,7 @@ beforeEach(() => {
   vi.setSystemTime(10000);
   vi.clearAllMocks();
   handlers = {
-    onHoldStart: vi.fn(), onHoldEnd: vi.fn(),
+    onHoldStart: vi.fn(), onHoldEnd: vi.fn(), onToggle: vi.fn(),
     onShortTapHint: vi.fn(), onWarmUp: vi.fn(), onHoldStarved: vi.fn(),
     onEscape: vi.fn(() => false),
   };
@@ -79,13 +79,13 @@ describe("hold combinations", () => {
     vi.advanceTimersByTime(delay - 1);
     expect(handlers.onHoldStart).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
     down(last); down(first);
     vi.advanceTimersByTime(delay * 2);
     expect(handlers.onWarmUp).toHaveBeenCalledTimes(1);
     expect(handlers.onHoldStart).toHaveBeenCalledTimes(1);
     up(first);
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("hold");
     up(last); up(first);
     expect(handlers.onHoldEnd).toHaveBeenCalledTimes(1);
   });
@@ -95,7 +95,7 @@ describe("hold combinations", () => {
     down(K.Ctrl); down(K.Space);
     vi.advanceTimersByTime(delay);
     up(released);
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("hold");
     up(K.Ctrl); up(K.Space);
     expect(handlers.onHoldEnd).toHaveBeenCalledTimes(1);
   });
@@ -106,7 +106,7 @@ describe("hold combinations", () => {
     expect(handlers.onHoldStart).not.toHaveBeenCalled();
     down(K.AltRight);
     vi.advanceTimersByTime(delay);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
   });
 
   it("cancels the delay if a component is released and rearms on a fresh complete chord", () => {
@@ -121,7 +121,7 @@ describe("hold combinations", () => {
     expect(handlers.onHoldStart).not.toHaveBeenCalled();
     down(K.AltRight);
     vi.advanceTimersByTime(delay);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
   });
 
   it("supports three components including DOM digit and Meta names", () => {
@@ -131,9 +131,9 @@ describe("hold combinations", () => {
     expect(handlers.onHoldStart).not.toHaveBeenCalled();
     down(K.A);
     vi.advanceTimersByTime(delay);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
     up(K[1]);
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("hold");
   });
 
   it.each(["Unknown+RightCtrl", "RightCtrl+", "", "RightCtrl+RightCtrl", "Escape"]) (
@@ -155,11 +155,11 @@ describe("hold combinations", () => {
     down(K.CtrlRight);
     vi.advanceTimersByTime(delay);
     down(K.B); down(K.B);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
     up(K.B);
     expect(handlers.onHoldEnd).not.toHaveBeenCalled();
     up(K.CtrlRight);
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("hold");
   });
 });
 
@@ -175,9 +175,9 @@ describe("mouse combinations", () => {
     down(K.Ctrl);
     vi.advanceTimersByTime(delay);
     mouseDown(button); down(K.Ctrl);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
     mouseUp(button);
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("hold");
     up(K.Ctrl);
     down(K.Ctrl); mouseDown(button);
     vi.advanceTimersByTime(delay);
@@ -194,8 +194,8 @@ describe("mouse combinations", () => {
     mouseDown(5);
     vi.advanceTimersByTime(delay);
     mouseUp(4); mouseUp(5);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("hold");
   });
 });
 
@@ -204,7 +204,7 @@ describe("state cleanup and suspension", () => {
     down(K.AltRight); down(K.CtrlRight);
     vi.advanceTimersByTime(delay);
     configure("LeftCtrl+Space");
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("hold");
     down(K.Space);
     vi.advanceTimersByTime(delay);
     expect(handlers.onHoldStart).toHaveBeenCalledTimes(1);
@@ -264,10 +264,10 @@ describe("state cleanup and suspension", () => {
     configure("RightCtrl", "F8");
     down(K.F8);
     vi.advanceTimersByTime(delay);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(true);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("rewrite");
     manager.setSuspended(true);
     expect(handlers.onEscape).toHaveBeenCalledTimes(1);
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(true);
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("rewrite");
     up(K.F8);
     expect(handlers.onHoldEnd).toHaveBeenCalledTimes(1);
   });
@@ -284,14 +284,14 @@ describe("state cleanup and suspension", () => {
     up(K.Ctrl); mouseUp(1);
     down(K.Ctrl); mouseDown(1);
     vi.advanceTimersByTime(delay);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
   });
 
   it("stop ends an active session and restart does not duplicate listeners", () => {
     down(K.AltRight); down(K.CtrlRight);
     vi.advanceTimersByTime(delay);
     manager.stop(); manager.stop();
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("hold");
     expect(uIOhook.listenerCount("keydown")).toBe(0);
     manager.start();
     expect(uIOhook.listenerCount("keydown")).toBe(1);
@@ -352,8 +352,8 @@ describe("legacy hotkeys and capture", () => {
   it("preserves rewrite and leaves the removed Alt shortcut inactive", () => {
     configure("RightCtrl", "F8");
     down(K.F8); vi.advanceTimersByTime(delay); down(K.F8); up(K.F8);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(true);
-    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith(true);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("rewrite");
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("rewrite");
     down(K.Alt); down(K.Q); down(K.Q);
     up(K.Q); down(K.Q);
   });
@@ -394,7 +394,7 @@ describe("legacy hotkeys and capture", () => {
     expect(handlers.onHoldStart).not.toHaveBeenCalled();
     up(K.CtrlRight); down(K.CtrlRight);
     vi.advanceTimersByTime(delay);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
   });
 
   it("captures mouse buttons without activating the captured binding", async () => {
@@ -408,7 +408,7 @@ describe("legacy hotkeys and capture", () => {
     expect(handlers.onHoldStart).not.toHaveBeenCalled();
     mouseUp(1); mouseDown(1);
     vi.advanceTimersByTime(delay);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
   });
 
   it("cancels capture on Escape, timeout, configure and stop", async () => {
@@ -431,7 +431,7 @@ describe("legacy hotkeys and capture", () => {
     configure("RightAlt+RightCtrl", "RightCtrl+RightAlt");
     down(K.AltRight); down(K.CtrlRight);
     vi.advanceTimersByTime(delay);
-    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith(false);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("hold");
   });
 
   it("does not register an application-wide toggle shortcut", () => {
@@ -459,4 +459,243 @@ describe("binding validation", () => {
       expect(matchesHotkeyBinding(null, new Set([1]), new Set([1]))).toBe(false);
     },
   );
+});
+
+describe("toggle mode", () => {
+  it("triggers immediately on keydown, ignores key-repeat, ignores release, and triggers again on second press", () => {
+    configure("RightCtrl", "F8", "toggle");
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    expect(handlers.onToggle).toHaveBeenLastCalledWith("hold");
+    expect(handlers.onHoldStart).not.toHaveBeenCalled();
+    expect(handlers.onWarmUp).not.toHaveBeenCalled();
+
+    // Key-repeat while held must not retrigger toggle.
+    down(K.CtrlRight);
+    down(K.CtrlRight);
+    vi.advanceTimersByTime(delay + 300);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+
+    // Releasing the key only resets the pressed lock; never emits holdEnd, shortTapHint, or holdStarved.
+    vi.setSystemTime(Date.now() + 70);
+    up(K.CtrlRight);
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+    expect(handlers.onShortTapHint).not.toHaveBeenCalled();
+    expect(handlers.onHoldStarved).not.toHaveBeenCalled();
+
+    // Second press triggers toggle again immediately (0ms delay).
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(2);
+    expect(handlers.onToggle).toHaveBeenLastCalledWith("hold");
+    vi.setSystemTime(Date.now() + delay + 400);
+    up(K.CtrlRight);
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+    expect(handlers.onShortTapHint).not.toHaveBeenCalled();
+    expect(handlers.onHoldStarved).not.toHaveBeenCalled();
+    expect(globalShortcut.register).not.toHaveBeenCalled();
+  });
+
+  it("triggers chord immediately on completing edge, ignores component repeats, and rearms after releasing either key", () => {
+    configure("RightAlt+RightCtrl", "Off", "toggle");
+    down(K.AltRight);
+    expect(handlers.onToggle).not.toHaveBeenCalled();
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    expect(handlers.onToggle).toHaveBeenLastCalledWith("hold");
+
+    // Repeats of either component while chord is held do not retrigger.
+    down(K.CtrlRight);
+    down(K.AltRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+
+    // Releasing one component clears the pressed lock without ending recording.
+    up(K.CtrlRight);
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+
+    // Pressing completing component again triggers the second toggle edge.
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(2);
+    up(K.CtrlRight);
+    up(K.AltRight);
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+  });
+
+  it("supports mouse buttons and keyboard+mouse chords in toggle mode", () => {
+    configure("LeftCtrl+MouseBack", "Off", "toggle");
+    down(K.Ctrl);
+    expect(handlers.onToggle).not.toHaveBeenCalled();
+    mouseDown(4);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    expect(handlers.onToggle).toHaveBeenLastCalledWith("hold");
+    mouseDown(4);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    mouseUp(4);
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+    mouseDown(4);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(2);
+    mouseUp(4);
+    up(K.Ctrl);
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+  });
+
+  it("routes rewrite binding through onToggle with the same press-edge semantics", () => {
+    configure("RightCtrl", "F8", "toggle");
+    down(K.F8);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    expect(handlers.onToggle).toHaveBeenLastCalledWith("rewrite");
+    down(K.F8);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    up(K.F8);
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+    down(K.F8);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(2);
+    expect(handlers.onToggle).toHaveBeenLastCalledWith("rewrite");
+    up(K.F8);
+    expect(handlers.onHoldStart).not.toHaveBeenCalled();
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+  });
+
+  it("preserves capture swallow, suspension, Escape, and stop semantics in toggle mode", async () => {
+    configure("RightCtrl", "F8", "toggle");
+    const captured = manager.captureNext();
+    down(K.CtrlRight);
+    expect(await captured).toBe("RightCtrl");
+    configure("RightCtrl", "F8", "toggle");
+    down(K.CtrlRight); // Swallowed key-repeat from capture must not toggle.
+    expect(handlers.onToggle).not.toHaveBeenCalled();
+    up(K.CtrlRight);
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    up(K.CtrlRight);
+
+    // Suspended keys pressed during settings capture stay suppressed until released after resume.
+    manager.setSuspended(true);
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    manager.setSuspended(false);
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(1);
+    up(K.CtrlRight);
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(2);
+
+    // Escape cancels and keeps held key consumed until release.
+    vi.mocked(handlers.onEscape).mockReturnValue(true);
+    down(K.Escape);
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(2);
+    up(K.CtrlRight);
+    down(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledTimes(3);
+
+    manager.stop();
+    expect(uIOhook.listenerCount("keydown")).toBe(0);
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe("translation bindings", () => {
+  it.each(["hold", "toggle"] as const)("routes all three actions in %s mode", mode => {
+    manager.configure("RightCtrl", delay, "F8", "RightAlt", mode);
+    const keys = [K.CtrlRight, K.F8, K.AltRight];
+    for (const [index, key] of keys.entries()) {
+      down(key);
+      if (mode === "toggle") expect(handlers.onToggle).toHaveBeenCalledTimes(index + 1);
+      down(key);
+      vi.advanceTimersByTime(delay - 1);
+      if (mode === "hold") expect(handlers.onHoldStart).toHaveBeenCalledTimes(vi.mocked(handlers.onHoldEnd).mock.calls.length);
+      vi.advanceTimersByTime(1);
+      up(key);
+    }
+    const calls = [["hold"], ["rewrite"], ["translation"]];
+    if (mode === "toggle") {
+      expect(vi.mocked(handlers.onToggle!).mock.calls).toEqual(calls);
+      expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+    } else {
+      expect(vi.mocked(handlers.onHoldStart).mock.calls).toEqual(calls);
+      expect(vi.mocked(handlers.onHoldEnd).mock.calls).toEqual(calls);
+    }
+    expect(globalShortcut.register).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["RightAlt+RightCtrl", "RightCtrl+RightAlt", "RightCtrl+RightAlt", "hold"],
+    ["F8", "RightCtrl+RightAlt", "RightAlt+RightCtrl", "translation"],
+  ])("resolves reordered duplicates with priority for %s", (hold, rewrite, translation, expected) => {
+    manager.configure(hold, delay, rewrite, translation, "toggle");
+    down(K.CtrlRight);
+    down(K.AltRight);
+    expect(handlers.onToggle).toHaveBeenCalledExactlyOnceWith(expected);
+  });
+
+  it("cancels the pending toggle when RightCtrl+T completes", () => {
+    manager.configure("RightCtrl", delay, "F8", "RightCtrl+T", "toggle");
+    down(K.CtrlRight);
+    expect(handlers.onToggle).not.toHaveBeenCalled();
+    down(K.T);
+    expect(handlers.onToggle).toHaveBeenCalledExactlyOnceWith("translation");
+    up(K.T);
+    up(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledExactlyOnceWith("translation");
+  });
+
+  it("cancels a deferred toggle on Escape even when no recording is active", () => {
+    manager.configure("RightCtrl", delay, "F8", "RightCtrl+T", "toggle");
+    vi.mocked(handlers.onEscape).mockReturnValue(false);
+    down(K.CtrlRight);
+    down(K.Escape);
+    up(K.Escape);
+    up(K.CtrlRight);
+    expect(handlers.onEscape).toHaveBeenCalledOnce();
+    expect(handlers.onToggle).not.toHaveBeenCalled();
+    down(K.CtrlRight);
+    up(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledExactlyOnceWith("hold");
+  });
+
+  it("toggles a standalone RightCtrl on release when it prefixes a chord", () => {
+    manager.configure("RightCtrl", delay, "F8", "RightCtrl+T", "toggle");
+    down(K.CtrlRight);
+    down(K.CtrlRight);
+    expect(handlers.onToggle).not.toHaveBeenCalled();
+    up(K.CtrlRight);
+    expect(handlers.onToggle).toHaveBeenCalledExactlyOnceWith("hold");
+  });
+
+  it("gives a completed chord priority on the same toggle press", () => {
+    manager.configure("RightAlt", delay, "F8", "RightCtrl+RightAlt", "toggle");
+    down(K.CtrlRight);
+    down(K.AltRight);
+    up(K.CtrlRight);
+    up(K.AltRight);
+    expect(handlers.onToggle).toHaveBeenCalledExactlyOnceWith("translation");
+  });
+
+  it("prefers a chord to its pending single key or mouse button", () => {
+    manager.configure("RightAlt", delay, "MouseBack", "RightCtrl+RightAlt+MouseBack");
+    down(K.AltRight);
+    down(K.CtrlRight);
+    mouseDown(4);
+    vi.advanceTimersByTime(delay);
+    mouseUp(4);
+    up(K.AltRight);
+    expect(handlers.onHoldStart).toHaveBeenCalledExactlyOnceWith("translation");
+    expect(handlers.onHoldEnd).toHaveBeenCalledExactlyOnceWith("translation");
+  });
+
+  it.each(["stop", "suspend", "capture", "escape"])("clears a pending translation on %s", action => {
+    manager.configure("RightCtrl", delay, "F8", "RightAlt");
+    down(K.AltRight);
+    if (action === "stop") manager.stop();
+    if (action === "suspend") manager.setSuspended(true);
+    if (action === "capture") void manager.captureNext();
+    if (action === "escape") {
+      vi.mocked(handlers.onEscape).mockReturnValue(true);
+      down(K.Escape);
+    }
+    vi.advanceTimersByTime(delay);
+    up(K.AltRight);
+    expect(handlers.onHoldStart).not.toHaveBeenCalled();
+    expect(handlers.onHoldEnd).not.toHaveBeenCalled();
+  });
 });

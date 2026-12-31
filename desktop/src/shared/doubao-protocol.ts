@@ -156,13 +156,23 @@ export interface DoubaoIds {
   appKey: string;
 }
 
+export function resolveDoubaoLanguage(language: string, fallback = "en"): string {
+  const trimmed = language?.trim();
+  return !trimmed || trimmed === "auto" || /\s/.test(trimmed) ? fallback : trimmed;
+}
+
+function protocolLanguage(language: string): string {
+  const resolved = resolveDoubaoLanguage(language);
+  return resolved.startsWith("zh") ? "zh" : resolved.slice(0, 2);
+}
+
 export function buildWsUrl(ids: DoubaoIds, language: string): string {
   const url = new URL(DOUBAO_WS_HOST);
   const params: Record<string, string> = {
     api_app_key: ids.appKey,
     namespace: NAMESPACE,
     version_code: "20800",
-    language: language.startsWith("zh") ? "zh" : language.slice(0, 2),
+    language: protocolLanguage(language),
     device_platform: "web",
     pc_version: "3.31.0",
     doubao_pc_version: "3.31.0",
@@ -204,7 +214,7 @@ export function buildStartSessionPayload(ids: DoubaoIds, language: string) {
     },
     asr: {
       model: "bigasr-acllm-release-grpc-main",
-      lang: language.startsWith("zh") ? "zh" : language.slice(0, 2),
+      lang: protocolLanguage(language),
       enable_vad: true,
       enable_punctuation: true,
       enable_itn: true,

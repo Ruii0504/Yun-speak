@@ -17,7 +17,9 @@ import { initializeAppIcon, getTrayIcon, PRODUCT_NAME } from "./app-icon";
 // 构建时由 electron.vite.config.ts 的 define 注入的 git 短 commit
 declare const __COMMIT__: string;
 import type { HistoryItem, SaveTextRequest, Settings, StatusPayload } from "../shared/types";
-import { Dictation, clearFailedAudio } from "./dictation";
+import { Dictation, clearFailedAudio, createToggleHotkeyHandler } from "./dictation";
+import { PanelHideTimer } from "./panel-hide";
+import { stopWatch } from "./watchedit";
 import { disposeEscBlock } from "./escblock";
 import { chatgptLoggedIn, closeChatgptBridge, showChatgptLogin, testChatgpt } from "./chatgpt";
 import { closeBridge, ensureBridge, hasAppKey, onAppKeyCaptured, showBridge, testDoubao } from "./doubao";
@@ -123,6 +125,7 @@ const RECORDER_RECYCLE_IDLE_MS = 30_000;
 
 let mainWin: BrowserWindow | null = null;
 let panelWin: BrowserWindow | null = null;
+const panelHide = new PanelHideTimer();
 let toastWin: BrowserWindow | null = null;
 let recorderWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -193,9 +196,9 @@ function broadcast(payload: StatusPayload): void {
     if (win && !win.isDestroyed()) win.webContents.send("status", payload);
   }
   broadcastToPhones(payload);
-  if (!panelWin || panelWin.isDestroyed()) return;
-  if (payload.state === "idle" && !payload.partial) panelWin.hide();
-  else if (!panelWin.isVisible()) {
+  if (quitting || !panelWin || panelWin.isDestroyed()) return;
+  panelHide.update(panelWin, payload);
+  if ((payload.state !== "idle" || payload.partial) && !panelWin.isVisible()) {
     dockPanel(panelWin);
     panelWin.showInactive();
   }
@@ -338,13 +341,24 @@ async function applyRemoteMic(enabled: boolean): Promise<void> {
   }
 }
 
+const handleToggleHotkey = createToggleHotkeyHandler({
+  dictation,
+  microphoneTest,
+  onMicUnavailable: () => showToast(t("toast.micUnavailable"), "请先关闭麦克风测试，再开始录音；若测试已关闭，请重试录音。"),
+});
+
 const hotkeys = new HotkeyManager({
   onWarmUp: () => { if (!microphoneTest.isTesting()) dictation.warmUp(); },
-  onHoldStart: (rewrite) => {
-    void microphoneTest.runRecording(() => rewrite ? dictation.startRewrite() : dictation.start())
+  onHoldStart: (action) => {
+    if (microphoneTest.isTesting()) return;
+    void microphoneTest.runRecording(() => action === "rewrite" ? dictation.startRewrite()
+      : action === "translation" ? dictation.startTranslation() : dictation.start())
       .catch(() => showToast(t("toast.micUnavailable"), "请先关闭麦克风测试，再开始录音；若测试已关闭，请重试录音。"));
   },
-  onHoldEnd: (rewrite) => { if (!microphoneTest.isTesting()) void dictation.stop(rewrite ? "rewrite" : "hold"); },
+  onHoldEnd: (action) => { if (!microphoneTest.isTesting()) void dictation.stop(action); },
+  onToggle: (action) => {
+    void handleToggleHotkey(action).catch(error => log.error("hotkey toggle failed", error));
+  },
   onEscape: () => {
     if (microphoneTest.isTesting()) { cancelMicrophoneTest(); return true; }
     return dictation.cancelByKey();
@@ -360,10 +374,13 @@ function applyNativeTheme(theme: Settings["theme"]): void {
 }
 
 function applyHotkeys(settings: Settings): void {
+  dictation.cancelPendingStart();
   hotkeys.configure(
     settings.hotkeyHold,
     settings.holdDelayMs,
     settings.hotkeyRewrite,
+    settings.hotkeyTranslation,
+    settings.hotkeyMode,
   );
 }
 
@@ -551,9 +568,14 @@ function registerIpc(): void {
     if ("quietMode" in patch && typeof patch.quietMode !== "boolean") throw new Error("轻声开关必须是布尔值。");
     if ("polishEnabled" in patch && typeof patch.polishEnabled !== "boolean") throw new Error("智能润色开关必须是布尔值。");
     if ("hotkeyHold" in patch && (typeof patch.hotkeyHold !== "string" || !validHoldHotkey(patch.hotkeyHold))) throw new Error("此快捷键暂不支持，请重新选择。");
+    if ("hotkeyTranslation" in patch && patch.hotkeyTranslation !== "Off" &&
+        (typeof patch.hotkeyTranslation !== "string" || !validHoldHotkey(patch.hotkeyTranslation))) {
+      throw new Error("此快捷键暂不支持，请重新选择。");
+    }
     const prevModel = getSettings().localModel;
     const next = setSettings(patch);
-    if (["hotkeyHold", "hotkeyRewrite", "holdDelayMs"].some(key => key in patch)) applyHotkeys(next);
+    if ("autoLearn" in patch && !next.autoLearn) stopWatch();
+    if (["hotkeyHold", "hotkeyRewrite", "hotkeyTranslation", "holdDelayMs", "hotkeyMode"].some(key => key in patch)) applyHotkeys(next);
     if ("theme" in patch) applyNativeTheme(next.theme);
     // 旧模型 worker 常驻数百 MB～GB：切换本身就是「不再用它」信号，立即释放而非等空闲计时
     if ("localModel" in patch && next.localModel !== prevModel) {
@@ -663,7 +685,7 @@ function registerIpc(): void {
     }
     announceUpdateIfNewer(tag, announceUpdateToast);
   };
-  // 有新版给一条可点击直达关于页的提示——更新入口藏在设置深处，不来一发用户永远看不见。
+  // 更新提示与设置 → 常规 → 版本与更新使用同一个入口。
   // 24h 缓存命中、30 分钟离线重试成功都要提示；
   // 仅 Windows（mac 无应用内更新，点了也到不了下载按钮，保持关于页提示即可）
   function announceUpdateToast(tag: string): void {
@@ -674,7 +696,7 @@ function registerIpc(): void {
         label: t("toast.updateGoDownload"),
         run: () => {
           showMain();
-          mainWin?.webContents.send("goto", { page: "settings", tab: "about" });
+          mainWin?.webContents.send("goto", { page: "settings", tab: "general#updates" });
         },
       },
       10000,
@@ -721,6 +743,10 @@ function registerIpc(): void {
   ipcMain.handle("chatgpt:test", () => testChatgpt());
   ipcMain.handle("doubao:test", () => testDoubao());
   ipcMain.handle("record:cancel", () => microphoneTest.isTesting() ? stopMicrophoneTest() : dictation.cancel());
+  ipcMain.handle("record:dismiss-error", () => {
+    if (!microphoneTest.isTesting()) dictation.dismissError();
+  });
+  ipcMain.handle("record:retry", () => !microphoneTest.isTesting() && microphoneTest.runRecording(() => dictation.retryLast()));
   ipcMain.handle("local:models", () => AVAILABLE_LOCAL_MODELS.map((m) => ({ ...m })));
   ipcMain.handle("local:status", (_e, model: string) => localModelStatus(model));
   ipcMain.handle("local:download", async (_e, model: string) => {
@@ -782,6 +808,7 @@ function registerIpc(): void {
   ipcMain.handle("hotkey:suspend", (event, suspended: boolean) => {
     if (event.sender !== mainWin?.webContents) return;
     clearTimeout(suspendTimer);
+    if (suspended) dictation.cancelPendingStart();
     hotkeys.setSuspended(Boolean(suspended));
     if (suspended) suspendTimer = setTimeout(() => hotkeys.setSuspended(false), 20000);
   });
@@ -863,6 +890,7 @@ void app.whenReady().then(() => {
   const startHidden = getSettings().startMinimized && process.argv.includes("--hidden");
   mainWin = createMainWindow(!startHidden);
   panelWin = createPanelWindow();
+  panelWin.once("closed", () => panelHide.cancel());
   toastWin = createToastWindow();
   recorderWin = createRecorderWindow(PCM_PIPE);
   setupTray();
@@ -938,6 +966,8 @@ void app.whenReady().then(() => {
 
 app.on("before-quit", () => {
   quitting = true;
+  dictation.clearErrorTimer();
+  panelHide.cancel();
   cancelMicrophoneTest();
   hotkeys.stop();
   disposeEscBlock();

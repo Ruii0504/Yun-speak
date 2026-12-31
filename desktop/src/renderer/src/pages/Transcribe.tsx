@@ -174,15 +174,13 @@ function Transcribe(props: {
   const error = localError || state.error;
 
   return (
-    <div className="mx-auto max-w-3xl">
-      <h1 className="text-xl font-semibold">
-        {t("transcribe.title")}{" "}
-        <span className="ml-2 text-sm font-normal text-slate-400">{t("transcribe.subtitle")}</span>
-      </h1>
+    <div className="qs-workspace qs-transcribe">
+      <header className="qs-page-bar"><h1>{t("transcribe.title")}</h1></header>
+      <p className="qs-intro">{t("transcribe.subtitle")}</p>
 
       {!modelReady && (
         <div className="mt-4 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-700">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <span>{t("transcribe.noModel", { model })}</span>
             <div className="flex shrink-0 items-center gap-2">
               <button
@@ -226,10 +224,10 @@ function Transcribe(props: {
       )}
 
       <div
-        className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-colors ${
+        className={`qs-drop ${
           dragOver ? "border-indigo-400 bg-indigo-50" : "border-slate-200 bg-white hover:border-indigo-300"
-        } ${busy ? "pointer-events-none opacity-60" : ""}`}
-        role="button"
+        } ${busy ? "pointer-events-none" : ""}`}
+        role="button" aria-disabled={busy} aria-busy={busy}
         tabIndex={busy ? -1 : 0}
         onClick={() => inputRef.current?.click()}
         onKeyDown={(e) => {
@@ -294,7 +292,7 @@ function Transcribe(props: {
         </div>
       )}
 
-      {error && <div className="mt-3 rounded-xl bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
+      {error && <div role="alert" className="mt-3 rounded-xl bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}
       {done && state.segments.length === 0 && (
         <div className="mt-6 text-center text-sm text-slate-400">{t("transcribe.empty")}</div>
       )}
@@ -320,7 +318,7 @@ function Transcribe(props: {
               )}
               {!state.running && state.finishedAt && (
                 <span className="whitespace-nowrap font-normal text-slate-400">
-                  · {new Date(state.finishedAt).toLocaleString(props.settings.uiLanguage)}
+                  · {new Date(state.finishedAt).toLocaleString(t("voice.locale"))}
                 </span>
               )}
             </div>

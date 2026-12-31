@@ -55,18 +55,17 @@ function Dictionary(props: { t: Translator; settings: Settings; update: (patch: 
   const notedCount = notedWords.filter((w) => words.includes(w)).length;
 
   return (
-    <div className="mx-auto max-w-3xl">
-      <h1 className="text-xl font-semibold">
-        {t("dict.title")} <span className="ml-2 text-sm font-normal text-slate-400">{t("dict.subtitle")}</span>
-      </h1>
-      <div className="relative mt-4">
+    <div className="qs-workspace qs-dict">
+      <header className="qs-page-bar"><h1>{t("dict.title")}</h1></header>
+      <p className="qs-intro">{t("dict.subtitle")}</p>
+      <div className="qs-word-entry">
         <textarea
-          className="h-36 w-full rounded-2xl border border-slate-200 bg-white p-4 text-sm"
+          className="w-full text-sm" aria-label={t("dict.placeholder")}
           placeholder={t("dict.placeholder")}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
-        <div className="absolute bottom-3 right-4 text-xs text-slate-400">{t("dict.count", { count: words.length })}</div>
+        <div className="text-right text-xs text-slate-400">{t("dict.count", { count: words.length })}</div>
       </div>
       {dropped > 0 && (
         <div className="mt-2 rounded-xl bg-amber-50 px-4 py-2 text-xs text-amber-700">
@@ -78,7 +77,7 @@ function Dictionary(props: { t: Translator; settings: Settings; update: (patch: 
           {t("dict.notCorrected", { count: notedCount })}
         </div>
       )}
-      <div className="mt-2 flex justify-end gap-2">
+      <div className="mt-3 flex flex-wrap justify-end gap-2">
         <button
           className="rounded-xl border border-slate-200 px-4 py-2 text-sm text-slate-500 hover:bg-slate-50 disabled:opacity-40"
           disabled={words.length === 0}
@@ -112,7 +111,7 @@ function Dictionary(props: { t: Translator; settings: Settings; update: (patch: 
         </button>
       </div>
 
-      <div className="mt-4 rounded-2xl border border-slate-200 bg-white px-5 py-1">
+      <div className="qs-learn">
         <Toggle
           label={t("dict.autoLearn")}
           hint={t("dict.autoLearnHint")}
@@ -140,14 +139,14 @@ function Dictionary(props: { t: Translator; settings: Settings; update: (patch: 
         {words.length > 0 && (
           <input
             className="rounded-xl border border-slate-200 px-3 py-1.5 text-sm"
-            placeholder={t("dict.search")}
+            aria-label={t("dict.search")} placeholder={t("dict.search")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         )}
       </div>
       {filtered.length === 0 ? (
-        <div className="mt-12 text-center text-sm text-slate-400">
+        <div className="qs-empty">
           {words.length > 0 ? (
             t("dict.noResults")
           ) : (
@@ -162,10 +161,10 @@ function Dictionary(props: { t: Translator; settings: Settings; update: (patch: 
           {filtered.map((word) => (
             <span
               key={word}
-              className="group flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-sm"
+              className="qs-word"
             >
               {word}
-              <button className="text-slate-300 hover:text-red-500" onClick={() => remove(word)}>
+              <button aria-label={t("ui.removeWord", { word })} className="text-slate-300 hover:text-red-500" onClick={() => remove(word)}>
                 <X className="h-3.5 w-3.5" />
               </button>
             </span>

@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import * as https from "node:https";
+import * as os from "node:os";
+import { join } from "node:path";
+import { app } from "electron";
+import { ANDROID_UPDATE_APK_PATH, ANDROID_UPDATE_MANIFEST_PATH } from "./android-update";
+vi.mock("node:os", { spy: true });
+vi.mock("node:https", { spy: true });
 import type { Settings } from "../shared/types";
 
 const f = vi.hoisted(() => ({ settings: {} as Settings, sessions: [] as any[], history: [] as any[], nextText: "轻声输入内容", replies: [] as string[], delayMs: 0, fail: false, sockets: [] as any[] }));
@@ -26,6 +34,7 @@ vi.mock("./watchedit", () => ({watchPastedText:vi.fn()}));
 // only platform, ASR and socket edges are replaced. No network ASR is invoked.
 vi.mock("qrcode", () => ({ default: { toDataURL: vi.fn(async () => "test-qr") } }));
 vi.mock("../../../relay/src/phone", () => ({ phonePage: vi.fn() }));
+const mockHandleUpgrade = vi.hoisted(() => vi.fn());
 vi.mock("ws", async () => {
   const { EventEmitter } = await import("node:events");
   class Socket extends EventEmitter {
@@ -37,11 +46,15 @@ vi.mock("ws", async () => {
     terminate() { this.readyState = 3; this.emit("close"); }
     ping() {}
   }
-  return { WebSocket: Socket, WebSocketServer: class {} };
+  return { WebSocket: Socket, WebSocketServer: class extends EventEmitter {
+    clients = new Set();
+    handleUpgrade = mockHandleUpgrade;
+    close() {}
+  } };
 });
 import { Dictation } from "./dictation";
 import { PHONE_PCM_MAGIC, type PhoneCaptureTiming } from "./phone-capture";
-import { broadcastToPhones, configureRemoteMic, startRemoteMic, stopRemoteMic } from "./remotemic";
+import { broadcastToPhones, configureRemoteMic, refreshRemoteMicQr, remoteMicInfo, startRemoteMic, stopRemoteMic } from "./remotemic";
 import type { StatusPayload } from "../shared/types";
 import log from "electron-log/main.js";
 
@@ -87,6 +100,59 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   d.cancel(); await settled(); await stopRemoteMic(); vi.unstubAllGlobals(); vi.useRealTimers();
+});
+
+it("starts with USB alone, preserves it on refresh and checks the socket on all USB routes", async () => {
+  await stopRemoteMic();
+  const dir = mkdtempSync(join(os.tmpdir(), "qingshuo-usb-"));
+  const getPath = vi.spyOn(app, "getPath").mockReturnValue(dir);
+  const interfaces = vi.mocked(os.networkInterfaces).mockReturnValue({});
+  const createServer = vi.mocked(https.createServer);
+  try {
+    const info = await startRemoteMic();
+    const usb = new URL(info.url);
+    expect(usb.hostname).toBe("127.0.0.1");
+    expect(info.lanAddresses).toEqual([{ address: usb.hostname, label: "USB (127.0.0.1)", url: info.url, qrDataUrl: info.qrDataUrl }]);
+    interfaces.mockReturnValue({ "Wi-Fi": [{ address: "192.168.1.8", family: "IPv4", internal: false, netmask: "255.255.255.0", mac: "00:00:00:00:00:00", cidr: "192.168.1.8/24" }] });
+    await refreshRemoteMicQr();
+    expect(remoteMicInfo().lanAddresses?.map(item => item.address)).toEqual(["192.168.1.8", usb.hostname]);
+    expect(remoteMicInfo().url).toBe(remoteMicInfo().lanAddresses?.[0]?.url);
+    const server = createServer.mock.results[0]!.value as https.Server;
+    const checkRequest = (expected: number, remoteAddress: string, path: string, host = usb.host, origin: string | null = usb.origin) => {
+      const headers = origin === null ? { host } : { host, origin };
+      const req = { method: "GET", url: path, headers, socket: { remoteAddress } };
+      const res = { setHeader: vi.fn(), writeHead: vi.fn(), end: vi.fn() };
+      if (path.startsWith("/ws?")) {
+        mockHandleUpgrade.mockClear();
+        server.emit("upgrade", req, res, Buffer.alloc(0));
+        expect(mockHandleUpgrade).toHaveBeenCalledTimes(expected === 101 ? 1 : 0);
+        if (expected === 101) expect(res.end).not.toHaveBeenCalled();
+        else expect(res.end).toHaveBeenCalledWith("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      server.emit("request", req, res);
+      expect(res.writeHead.mock.calls[0]![0]).toBe(expected);
+    };
+    for (const path of ["/", ANDROID_UPDATE_MANIFEST_PATH, ANDROID_UPDATE_APK_PATH, "/ws"]) {
+      const target = path + usb.search;
+      const success = path === "/ws" ? 101 : 200;
+      for (const peer of ["127.0.0.1", "::ffff:127.0.0.1", "::1"]) checkRequest(success, peer, target);
+      for (const peer of ["192.168.1.9", "127.0.0.2", "::ffff:192.168.1.9"]) checkRequest(403, peer, target);
+      checkRequest(403, "127.0.0.1", target, "127.0.0.1:1");
+      checkRequest(403, "127.0.0.1", target, usb.host, "https://other.invalid");
+      checkRequest(403, "127.0.0.1", path + "?t=invalid");
+    }
+    checkRequest(200, "127.0.0.1", "/" + usb.search, usb.host, null);
+    checkRequest(403, "127.0.0.1", "/ws" + usb.search, usb.host, null);
+    const lan = new URL(remoteMicInfo().url);
+    checkRequest(200, "192.168.1.9", "/" + lan.search, lan.host, lan.origin);
+    checkRequest(101, "192.168.1.9", "/ws" + lan.search, lan.host, lan.origin);
+    checkRequest(403, "192.168.1.9", "/ws" + lan.search, lan.host, null);
+  } finally {
+    await stopRemoteMic();
+    interfaces.mockRestore(); getPath.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe("production Dictation / phone receiver startup ownership", () => {

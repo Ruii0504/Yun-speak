@@ -6,7 +6,8 @@ import { app, BrowserWindow, clipboard, globalShortcut } from "electron";
 import { blockEscape, unblockEscape } from "./escblock";
 import log from "electron-log/main.js";
 import type { DictationTiming } from "../shared/dictation-timing";
-import type { CaptureDiagnostics, HistoryItem, RecordState, StatusPayload } from "../shared/types";
+import type { CaptureDiagnostics, HistoryItem, RecordState, StatusPayload, TranslationTargetLanguage } from "../shared/types";
+import type { HotkeyAction } from "./hotkey";
 import { foregroundPid, foregroundWindowKey, hasPasteTarget, isTerminalForeground } from "./activeapp";
 import {
   pcmToWav,
@@ -23,12 +24,12 @@ import { isSherpaModel, isSherpaModelLoading, localModelStatus, onSherpaModelLoa
 import { t } from "./i18n";
 import { muteForRecording, unmuteAfterRecording } from "./mute";
 import { copySelection, pasteText } from "./paste";
-import { deformatForTerminal, polishText, preconnectPolish, rewriteSelection, usesLlmPolish } from "./polish";
+import { deformatForTerminal, polishText, polishTextStrict, preconnectPolish, rewriteSelection, translateText, usesLlmPolish } from "./polish";
 import {
   AudioLevelMeter, hasTranscript, quietFailure, quietWaitBudgetMs, QuietRecognitionError,
   renderQuietAudio, startQuietSession, DEFAULT_DESKTOP_QUIET_PROCESSING,
 } from "./quiet-audio";
-import { withModelDeadline } from "./model-transport";
+import { modelEndpoint, withModelDeadline } from "./model-transport";
 import { addHistory, addHistoryWithStats, addStats, getHistory, getSettings, setSettings, updateHistoryItem } from "./store";
 import { watchPastedText, type Diff } from "./watchedit";
 
@@ -39,6 +40,8 @@ const WARM_UP_COOLDOWN_MS = 5000;
 const HOLD_GLUE_WINDOW_MS = 15000;
 // 识别失败后音频保留在内存里，限时内再按一次热键可直接重试，不用重新录
 const RETRY_WINDOW_MS = 60000;
+// 点按切换模式防忘关麦安全上限：单次录音最长 180 秒，到期自动正常结束并识别落字
+const TOGGLE_MAX_RECORD_MS = 180_000;
 const RETRY_MAX_SAMPLES = 25 * 1024 * 1024; // 50 MiB PCM16; count samples, not variable-size packets.
 let nextCaptureToken = 0;
 // Only the capture transport differs. Rebuild the same effective settings for every raw-PCM attempt.
@@ -166,7 +169,6 @@ async function saveFailedAudio(id: string, frames: Int16Array[]): Promise<string
     await mkdir(failedAudioDir(), { recursive: true });
     const file = join(failedAudioDir(), `${id}.wav`);
     await writeFile(file, pcmToWav(frames));
-    await pruneFailedAudio();
     return file;
   } catch (error) {
     log.warn("saveFailedAudio failed", error);
@@ -270,8 +272,19 @@ export class Dictation {
   private rewriteWin: string | null = null;
   /** 改写请求进行中（polishing 阶段）：Esc 取消由此中断 LLM 请求 */
   private rewriteAbort: AbortController | null = null;
-  /** 整个改写会话期间（录音→转写→改写→落字）为 true，回到空闲/出错时清零；供悬浮条标识模式 */
-  private rewriting = false;
+  /** The initiating hotkey owns the session until idle or error. */
+  private owner: HotkeyAction = "hold";
+  private translationTargetLanguage?: TranslationTargetLanguage;
+  private translateAbort: AbortController | null = null;
+  private translationPolishing = false;
+  /** 改写模式异步抓取选区期间的可取消令牌（防二次按键/Esc/提前松键/切窗竞态） */
+  private rewriteStartSeq = 0;
+  private pendingRewriteStart: { token: number; toggle: boolean; cancelled: boolean } | null = null;
+  /** 物理剪贴板 copySelection() 进行中锁：在旧复制彻底完成并还原剪贴板前，禁止重入新复制或启动普通录音 */
+  private rewriteCopyInFlight = false;
+  /** 点按切换模式的 180 秒防忘关麦自动停定时器 */
+  private errorTimer: ReturnType<typeof setTimeout> | null = null;
+  private toggleTimer: ReturnType<typeof setTimeout> | null = null;
   private allFrames: Int16Array[] = [];
   private cachedSamples = 0;
   private cacheComplete = true;
@@ -289,6 +302,7 @@ export class Dictation {
     remote: boolean;
     at: number;
     historyId?: string;
+    translationTargetLanguage?: TranslationTargetLanguage;
   } | null = null;
   private failedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -305,6 +319,7 @@ export class Dictation {
       state: this.state,
       captureSource: this.remoteSource ? "phone" : "desktop",
       message: this.message,
+      canRetry: this.state === "error" && Boolean(this.lastFailed),
       partial: this.partial,
       loadingModel:
         (this.state === "transcribing" &&
@@ -312,7 +327,8 @@ export class Dictation {
           isSherpaModel(settings.localModel) &&
           isSherpaModelLoading()) ||
         undefined,
-      rewrite: this.rewriting || undefined,
+      rewrite: this.owner === "rewrite" || undefined,
+      translating: (this.owner === "translation" && !this.translationPolishing) || undefined,
       hotkeyHold: settings.hotkeyHold,
       quietMode: true,
       retryableRecording: this.recent ? { id: this.recent.id, expiresAt: this.recent.expiresAt } : undefined,
@@ -326,8 +342,7 @@ export class Dictation {
       this.recentTimer = null; this.recent = null;
     }
     if (!ids || (this.lastFailed?.historyId && ids.includes(this.lastFailed.historyId))) {
-      if (this.failedTimer) clearTimeout(this.failedTimer);
-      this.failedTimer = null; this.lastFailed = null;
+      this.clearFailedRecording();
     }
     this.deps.broadcast(this.status());
   }
@@ -399,6 +414,19 @@ export class Dictation {
     return this.busy;
   }
 
+  /** 是否处于改写选区抓取的异步启动等待窗或剪贴板还原锁期间 */
+  hasPendingStart(): boolean {
+    return this.pendingRewriteStart !== null || this.rewriteCopyInFlight;
+  }
+
+  /** 热键重配或挂起时取消仍在等待 copySelection 的改写启动，避免返回后误开麦 */
+  cancelPendingStart(): void {
+    if (!this.pendingRewriteStart) return;
+    this.pendingRewriteStart.cancelled = true;
+    this.pendingRewriteStart = null;
+    this.releaseEscapeIfIdle();
+  }
+
   diagnosisStatus(): { armed: boolean; source?: "phone" | "desktop" } {
     return { armed: this.diagnosisArmed, ...(this.diagnosisCapture ? { source: this.remoteSource ? "phone" as const : "desktop" as const } : {}) };
   }
@@ -461,23 +489,42 @@ export class Dictation {
     if (settings.asrProvider === "chatgpt") warmChatgpt();
   }
 
+  private clearFailedRecording(): void {
+    if (this.failedTimer) clearTimeout(this.failedTimer);
+    this.failedTimer = null;
+    this.lastFailed = null;
+  }
+
+  clearErrorTimer(): void {
+    if (this.errorTimer) clearTimeout(this.errorTimer);
+    this.errorTimer = null;
+  }
+
   private report(state: RecordState, message = ""): void {
+    this.clearErrorTimer();
     this.state = state;
     this.message = message;
     if (state === "idle" || state === "error") {
+      this.rewriteTarget = null;
+      this.rewriteWin = null;
       this.releaseEscape();
-      this.rewriting = false;
+      this.owner = "hold";
+      this.translationTargetLanguage = undefined;
+      this.translationPolishing = false;
+      this.translateAbort?.abort();
+      this.translateAbort = null;
     } else this.grabEscape();
     this.deps.broadcast(this.status());
     if (state === "error") {
-      // 可重试的失败多给些时间让用户读完提示并按键重试
+      // Allow time for an explicit retry while the recording is available.
       const linger = this.lastFailed ? RETRY_WINDOW_MS : 5000;
-      setTimeout(() => {
+      this.errorTimer = setTimeout(() => {
         if (this.state === "error") {
           this.partial = "";
           this.report("idle");
         }
       }, linger);
+      this.errorTimer.unref?.();
     }
   }
 
@@ -507,6 +554,12 @@ export class Dictation {
     this.escGrabbed = false;
     unblockEscape();
     for (const acc of ["Escape", "Control+Escape"]) globalShortcut.unregister(acc);
+  }
+
+  private releaseEscapeIfIdle(): void {
+    if (!this.busy && !this.pendingRewriteStart && (this.state === "idle" || this.state === "error")) {
+      this.releaseEscape();
+    }
   }
 
   private setPartial(text: string): void {
@@ -540,11 +593,71 @@ export class Dictation {
   }
 
   /**
+   * 点按切换模式热键边沿入口：
+   * - 手机麦占用中：明确忽略并给轻量提示，不误停手机麦。
+   * - 转写/润色/收尾中：禁止进 queueStart，直接忽略并提示稍候。
+   * - 连接中/录音中：严格校验按键归属匹配才调用 stop(owner)，绝不重复 copySelection 或互踩。
+   * - 空闲/出错：按来源启动普通听写或改写会话，并挂 180 秒防忘关麦定时器。
+   */
+  async toggle(owner: HotkeyAction = "hold"): Promise<void> {
+    if (this.pendingRewriteStart) {
+      if (owner === "rewrite") {
+        log.info("dictation toggle: canceled pending rewrite start");
+        this.pendingRewriteStart.cancelled = true;
+        this.pendingRewriteStart = null;
+        this.releaseEscapeIfIdle();
+      }
+      return;
+    }
+    if (this.rewriteCopyInFlight) {
+      log.info("dictation toggle: ignored while rewrite clipboard copy is still in flight");
+      return;
+    }
+    if (this.diagnosisRecognizing) {
+      this.deps.showToast(t("toast.busy"), t("toast.busyBody"), undefined, 2500);
+      return;
+    }
+    if (this.busy) {
+      if (this.remoteSource) {
+        log.info("dictation toggle: ignored, phone session in progress");
+        const activeRecording = this.isRecording();
+        this.deps.showToast(
+          activeRecording ? t("toast.phoneRecording") : t("toast.busy"),
+          activeRecording ? t("toast.phoneRecordingBody") : t("toast.busyBody"),
+          undefined,
+          2500,
+        );
+        return;
+      }
+      if (this.finalizing || this.closingSession || this.state === "transcribing" || this.state === "polishing") {
+        log.info(`dictation toggle: ignored during ${this.stageName()}`);
+        this.deps.showToast(t("toast.busy"), t("toast.busyBody"), undefined, 2500);
+        return;
+      }
+      if (this.state === "connecting" || this.state === "recording") {
+        if (owner !== this.owner) return;
+        await this.stop(owner);
+        return;
+      }
+      return;
+    }
+    if (this.state !== "idle" && this.state !== "error") return;
+    if (owner === "translation") return this.startTranslation(true);
+    if (owner === "rewrite") {
+      await this.startRewrite(true);
+      return;
+    }
+    this.warmUp();
+    await this.start(false, true);
+  }
+
+  /**
    * 改写模式：先抓当前选中的文字，再开录；本次说的话当作改写/翻译指令。
    * 没选中文字或没配润色模型时直接提示，不进入录音。
    */
-  async startRewrite(): Promise<void> {
+  async startRewrite(toggle = false): Promise<void> {
     if (this.diagnosisArmed) { this.deps.showToast("等待诊断录音", "请使用普通录音快捷键或手机录音，或先取消诊断采集。"); return; }
+    if (this.rewriteCopyInFlight || this.pendingRewriteStart) return;
     if (this.busy) {
       // 改写要在按下瞬间抓选区，不能像普通按住那样排队：上一句收尾中时明确提示稍候再按
       if (this.finalizing) this.deps.showToast(t("toast.busy"), t("toast.busyBody"), undefined, 2500);
@@ -556,26 +669,85 @@ export class Dictation {
       this.deps.openModelSettings();
       return;
     }
-    const selection = await copySelection();
+    const originWindow = foregroundWindowKey();
+    const token = ++this.rewriteStartSeq;
+    const pending = { token, toggle, cancelled: false };
+    this.pendingRewriteStart = pending;
+    this.rewriteCopyInFlight = true;
+    this.grabEscape();
+    let selection = "";
+    try {
+      selection = await copySelection();
+    } catch (error) {
+      if (this.pendingRewriteStart === pending) this.pendingRewriteStart = null;
+      this.rewriteCopyInFlight = false;
+      this.releaseEscapeIfIdle();
+      log.warn("rewrite copySelection failed", error);
+      return;
+    } finally {
+      this.rewriteCopyInFlight = false;
+      if (this.pendingRewriteStart === pending) this.pendingRewriteStart = null;
+    }
+    if (pending.cancelled || this.busy || this.pendingRewriteStart !== null) {
+      this.releaseEscapeIfIdle();
+      return;
+    }
+    const currentWindow = foregroundWindowKey();
+    if (originWindow && currentWindow !== originWindow) {
+      this.releaseEscapeIfIdle();
+      this.deps.showToast(t("toast.rewriteFocusLost"), t("toast.rewriteFocusLostBody"));
+      return;
+    }
     if (!selection.trim()) {
+      this.releaseEscapeIfIdle();
       this.deps.showToast(t("toast.rewriteNoSelection"), t("toast.rewriteNoSelectionBody"));
       return;
     }
     this.rewriteTarget = selection;
-    this.rewriteWin = foregroundWindowKey();
-    this.rewriting = true;
-    await this.start();
+    this.rewriteWin = originWindow;
+    await this.start(false, toggle, "rewrite");
   }
 
-  /** remote=true 时不开本机麦克风；接收端快照只用于本次手机录音。 */
-  async start(remote = false): Promise<void> {
-    if (this.diagnosisRecognizing || (this.diagnosisCapture && this.closingSession)) return;
+  private checkTranslationModel(settings: ReturnType<typeof getSettings>): boolean {
+    try {
+      modelEndpoint(settings.polishBaseUrl, "chat/completions");
+      if (settings.polishModel.trim()) return true;
+    } catch { /* Invalid or unsupported endpoint. */ }
+    this.deps.showToast(t("toast.translateNoModel"), t("toast.translateNoModelBody"));
+    this.deps.openModelSettings();
+    return false;
+  }
+
+  async startTranslation(toggle = false): Promise<void> {
+    if (this.diagnosisArmed) { this.deps.showToast("等待诊断录音", "请使用普通录音快捷键或手机录音，或先取消诊断采集。"); return; }
     if (this.busy) {
+      if (this.remoteSource && this.isRecording()) {
+        this.deps.showToast(t("toast.phoneRecording"), t("toast.phoneRecordingBody"), undefined, 2500);
+      } else if (this.finalizing || this.closingSession) {
+        this.deps.showToast(t("toast.busy"), t("toast.busyBody"), undefined, 2500);
+      }
+      return;
+    }
+    if (this.hasPendingStart()) return;
+    const settings = getSettings();
+    if (!this.checkTranslationModel(settings)) return;
+    if (toggle) this.warmUp();
+    await this.start(false, toggle, "translation", settings.translationTargetLanguage);
+  }
+
+  /** remote=true 时不开本机麦克风；toggle=true 表示由点按切换启动，挂 180 秒防忘关麦上限。 */
+  async start(remote = false, toggle = false, owner: HotkeyAction = "hold", targetLanguage?: TranslationTargetLanguage): Promise<void> {
+    if (this.diagnosisRecognizing || (this.diagnosisCapture && this.closingSession)) return;
+    if (!remote && (this.rewriteCopyInFlight || this.pendingRewriteStart)) {
+      log.info("dictation start: ignored while rewrite clipboard copy is in flight");
+      return;
+    }
+    if (this.busy) {
+      if (toggle) return;
       this.queueStart(remote);
       return;
     }
-    // Phone start always captures new audio and must initialize before its metadata arrives.
-    if (!this.diagnosisArmed && !remote && this.state === "error" && (await this.retryLast())) return;
+    this.clearErrorTimer();
     this.busy = true;
     const queued = this.pendingStart;
     if (queued?.released && this.queuedDrain) {
@@ -588,12 +760,12 @@ export class Dictation {
     this.pendingStart = null;
     const carryFrames = this.pendingFrames;
     this.pendingFrames = [];
-    // 全新录音：丢弃上一次失败的重试上下文，成功后不得吞掉历史里的失败条目
-    this.lastFailed = null;
     this.busy = true;
     this.finalizing = false;
     this.closingSession = null;
     this.remoteSource = remote;
+    this.owner = owner;
+    this.translationTargetLanguage = targetLanguage;
     // 排队期间已松手：会话建立后立即按松手意图收尾
     this.pendingEnd = queued?.released ? "stop" : null;
     this.partial = "";
@@ -620,6 +792,17 @@ export class Dictation {
       } };
       this.diagnosisTimer = setTimeout(() => { this.cancel(); this.deps.showToast("诊断采集已取消", "单次诊断最多录制 120 秒，请分段采集。"); }, 120_000);
       this.diagnosisTimer.unref?.();
+    }
+    this.clearToggleTimer();
+    if (toggle && !remote && !this.diagnosisCapture) {
+      const token = this.captureToken;
+      this.toggleTimer = setTimeout(() => {
+        this.toggleTimer = null;
+        if (this.captureToken !== token || !this.busy || this.finalizing || this.closingSession) return;
+        log.info(`dictation toggle: reached ${TOGGLE_MAX_RECORD_MS}ms limit, auto-stopping (${owner})`);
+        void this.stop(owner);
+      }, TOGGLE_MAX_RECORD_MS);
+      this.toggleTimer.unref?.();
     }
     if (queued) {
       log.info(`dictation start: resumed queued hold (frames=${carryFrames.length}, released=${queued.released})`);
@@ -662,6 +845,7 @@ export class Dictation {
       if (await this.flushPendingEnd()) return;
       this.report("recording");
     } catch (error) {
+      this.clearToggleTimer();
       this.clearDiagnosisCapture();
       this.busy = false;
       this.pendingEnd = null;
@@ -774,7 +958,7 @@ export class Dictation {
       ? "recording"
       : this.finishing
         ? "transcribing"
-        : this.rewriteAbort
+        : this.rewriteAbort || this.translateAbort
           ? "polishing"
           : this.finalizing
             ? "finalizing"
@@ -787,10 +971,17 @@ export class Dictation {
    * @param owner 松手来自哪个热键：改写键松手只结束改写会话、长按键松手只结束普通会话，
    * 上一句收尾期被拒的改写键松手不能替仍按着的长按键松手；null 表示不限（手机端、悬浮条）
    */
-  async stop(owner: "hold" | "rewrite" | null = null): Promise<void> {
+  async stop(owner: HotkeyAction | null = null): Promise<void> {
+    if (this.pendingRewriteStart && (owner === "rewrite" || owner === null)) {
+      log.info("dictation stop: canceled pending rewrite start");
+      this.pendingRewriteStart.cancelled = true;
+      this.pendingRewriteStart = null;
+      this.releaseEscapeIfIdle();
+      if (!this.busy) return;
+    }
     if (this.pendingStart) {
       // 排队中的按住已松手：等上一句收尾、新会话建立后立即转写这段（排队的只会是长按键）
-      if (owner !== "rewrite" && !this.pendingStart.released) {
+      if ((owner === "hold" || owner === null) && !this.pendingStart.released) {
         this.pendingStart.released = true;
         this.pendingStart.releasedAt = Date.now();
         this.pendingStart.releasedMono = performance.now();
@@ -812,9 +1003,10 @@ export class Dictation {
       log.info(`dictation stop: ${owner} release ignored, phone session in progress`);
       return;
     }
-    if (owner && (owner === "rewrite") !== this.rewriting) return;
+    if (owner && owner !== this.owner) return;
     if (!this.releasedAt) { this.stoppedMono = performance.now(); this.releasedAt = Date.now(); this.deadlineAt = this.releasedAt + quietWaitBudgetMs(this.activeProvider, this.cachedSamples); }
     if (!this.session) {
+      this.clearToggleTimer();
       log.info(`dictation stop: session not ready yet (stage=${this.stageName()}), deferred`);
       this.pendingEnd = "stop";
       return;
@@ -824,17 +1016,26 @@ export class Dictation {
 
   /** 录音/转写进行中按 Esc 一键取消；无进行中会话时返回 false，让 Esc 保持系统默认行为 */
   cancelByKey(): boolean {
-    if (!this.busy) return false;
+    if (!this.busy && !this.pendingRewriteStart) return false;
     this.cancel(true);
     return true;
   }
 
   /** @param byEsc 来自 Esc 热键（退出提示点明按键）；悬浮条 ×、手机端断连、录音出错等走默认文案 */
   cancel(byEsc = false): void {
+    this.clearErrorTimer();
+    this.clearToggleTimer();
+    const hadPendingRewrite = this.pendingRewriteStart !== null;
+    if (this.pendingRewriteStart) {
+      this.pendingRewriteStart.cancelled = true;
+      this.pendingRewriteStart = null;
+      this.releaseEscapeIfIdle();
+    }
     this.diagnosisAbort?.abort();
     if (this.diagnosisCapture) this.diagnosisCapture.cancelled = true;
     if (this.diagnosisCapture && !this.closingSession) this.clearDiagnosisCapture();
     this.polishAbort?.abort();
+    this.translateAbort?.abort();
     log.info(`dictation cancel: byEsc=${byEsc} stage=${this.stageName()} elapsedMs=${this.busy ? Date.now() - this.startedAt : 0}`);
     this.rewriteTarget = null;
     this.rewriteWin = null;
@@ -848,7 +1049,11 @@ export class Dictation {
       log.info("dictation cancel: queued hold dropped");
       if (!queued.remote) this.deps.recorder()?.webContents.send("recorder:stop");
     }
-    if (!this.busy) return;
+    if (!this.busy) {
+      this.dismissError();
+      if (hadPendingRewrite) this.deps.showToast(t("toast.canceled"), t("toast.canceledBody"), undefined, 2500);
+      return;
+    }
     if (!this.session) {
       if (this.finishing) {
         // 转写/处理阶段取消：中断云端上传，结果到达也丢弃，收尾由 finalize 完成
@@ -882,6 +1087,7 @@ export class Dictation {
 
   /** 转写阶段被取消的统一收尾：停麦、解静音、回空闲、短提示 */
   private abortFinish(): void {
+    this.clearToggleTimer();
     this.allFrames = []; this.buffered = []; this.cachedSamples = 0;
     this.deps.recorder()?.webContents.send("recorder:stop");
     this.unmute();
@@ -906,16 +1112,31 @@ export class Dictation {
     return false;
   }
 
-  /** 错误态下再按一次热键：用保留的音频重走识别管线，不重新录音 */
-  private async retryLast(): Promise<boolean> {
-    const failed = this.lastFailed;
-    if (!failed || Date.now() - failed.at > RETRY_WINDOW_MS || failed.frames.length === 0) return false;
-    this.busy = true;
-    this.pendingEnd = null;
+  /** A delayed dismissal must leave an active session alone. */
+  dismissError(): void {
+    if (this.busy || this.state !== "error") return;
+    this.clearFailedRecording();
     this.partial = "";
-    const settings = productionSettings();
-    this.remoteSource = failed.remote;
+    this.report("idle");
+  }
+
+  async retryLast(): Promise<boolean> {
+    if (this.busy || this.hasPendingStart() || this.state !== "error") return false;
+    const failed = this.lastFailed;
+    if (!failed || Date.now() - failed.at >= RETRY_WINDOW_MS || failed.frames.length === 0) {
+      this.clearFailedRecording();
+      return false;
+    }
     try {
+      const settings = productionSettings();
+      if (failed.translationTargetLanguage && !this.checkTranslationModel(settings)) return false;
+      this.clearFailedRecording();
+      this.busy = true;
+      this.pendingEnd = null;
+      this.partial = "";
+      this.remoteSource = failed.remote;
+      this.translationTargetLanguage = failed.translationTargetLanguage;
+      this.owner = failed.translationTargetLanguage ? "translation" : "hold";
       this.report("connecting");
       this.activeProvider = settings.asrProvider;
       this.stoppedMono = performance.now(); this.timing = {};
@@ -929,10 +1150,12 @@ export class Dictation {
       for (const frame of failed.frames) this.levels.push(frame);
       this.allFrames = failed.frames; this.cachedSamples = failed.frames.reduce((n,f) => n+f.length,0);
       this.retryingAudio = true; this.cacheComplete = true; this.releasedAt = Date.now();
-      await this.finalize();
+      await this.finalize(failed.historyId);
     } catch (error) {
+      this.clearFailedRecording();
       this.busy = false;
       this.session = null;
+      this.partial = "";
       this.report("error", humanizeAsrError(this.failureDetail(error)));
     }
     return true;
@@ -962,10 +1185,14 @@ export class Dictation {
     const recent = this.recent?.id === id && Date.now() < this.recent.expiresAt ? this.recent : null;
     if (!entry || (!recent && (entry.status !== "failed" || !entry.audioFile || !existsSync(entry.audioFile)))) return { ok: false, detail: t("history.retryGone") };
     if (entry.audioComplete === false) return { ok: false, detail: t("quiet.integrity") };
+    const settings = productionSettings();
+    if (entry.translationTargetLanguage && !this.checkTranslationModel(settings)) {
+      return { ok: false, detail: t("toast.translateNoModelBody") };
+    }
     this.busy = true; this.finalizing = true; this.finishCancelled = false; this.pasteCancelled = false;
     this.deadlineAt = Date.now() + 30_000;
-    const settings = productionSettings();
     this.remoteSource = entry.source === "phone";
+    this.owner = entry.translationTargetLanguage ? "translation" : "hold";
     this.activeProvider = settings.asrProvider;
     this.retryingAudio = true; this.stoppedMono = performance.now(); this.timing = {};
     this.report("transcribing");
@@ -983,10 +1210,19 @@ export class Dictation {
       if (this.finishCancelled || this.pasteCancelled) return { ok: false, detail: t("toast.canceled") };
       if (!hasTranscript(raw)) return { ok: false, detail: t("quiet.empty") };
       this.finishing = null;
-      this.report("polishing");
-      this.polishAbort = new AbortController();
-      const text = await this.polishWithinBudget(settings, raw, undefined, this.polishAbort.signal);
-      if (this.finishCancelled || this.pasteCancelled || this.polishAbort.signal.aborted) return { ok: false, detail: t("toast.canceled") };
+      let text: string;
+      if (entry.translationTargetLanguage) {
+        const result = await this.translate(settings, raw, entry.translationTargetLanguage);
+        if (typeof result !== "string") {
+          return { ok: false, detail: result.error === "aborted" ? t("toast.canceled") : t("toast.translateFailedBody") };
+        }
+        text = result;
+      } else {
+        this.report("polishing");
+        this.polishAbort = new AbortController();
+        text = await this.polishWithinBudget(settings, raw, undefined, this.polishAbort.signal);
+      }
+      if (this.finishCancelled || this.pasteCancelled || this.polishAbort?.signal.aborted) return { ok: false, detail: t("toast.canceled") };
       if (!getHistory().some(h => h.id === id)) return { ok: false, detail: t("history.retryGone") };
       if (entry.status === "failed") {
         await this.resolveFailedEntry(id, text, raw, this.timingSnapshot("success")); addStats(text, entry.durationMs);
@@ -1003,10 +1239,30 @@ export class Dictation {
       return { ok: false, detail: this.failureMessage(error, detail, settings.quietMode) };
     } finally {
       this.retryingAudio = false; this.deadlineAt = 0;
+      this.translationPolishing = false; this.translateAbort = null;
       session?.cancel(); this.finishing = null; this.polishAbort = null;
       this.busy = false; this.finalizing = false; this.finishCancelled = false; this.pasteCancelled = false;
       this.report("idle"); this.resumeQueued();
     }
+  }
+
+  private async translate(settings: ReturnType<typeof getSettings>, raw: string, target: TranslationTargetLanguage) {
+    const controller = this.translateAbort = new AbortController();
+    const cancelled = () => this.pasteCancelled || controller.signal.aborted;
+    let input = raw;
+    if (usesLlmPolish(settings)) {
+      this.translationPolishing = true;
+      this.report("polishing");
+      const polished = await polishTextStrict(settings, raw, controller.signal);
+      if (cancelled()) return { error: "aborted" } as const;
+      if (typeof polished !== "string") return polished;
+      input = polished;
+    }
+    this.translationPolishing = false;
+    this.report("polishing");
+    if (cancelled()) return { error: "aborted" } as const;
+    const result = await translateText(settings, input, target, controller.signal);
+    return cancelled() ? { error: "aborted" } as const : result;
   }
 
   /** Keep polishing after ASR, within the remaining quiet wait budget. ASR text survives timeout. */
@@ -1023,7 +1279,13 @@ export class Dictation {
   }
 
   private failureDetail(error: unknown): string {
-    return safeAsrError(error, [...this.failureSecrets, ...asrErrorSecrets(getSettings()), this.partial]) || t("quiet.protocol");
+    let liveSecrets: string[] = [];
+    try {
+      liveSecrets = asrErrorSecrets(getSettings());
+    } catch {
+      /* 配置读取异常时保留会话开始时快照的凭据脱敏列表 */
+    }
+    return safeAsrError(error, [...this.failureSecrets, ...liveSecrets, this.partial]) || t("quiet.protocol");
   }
 
   private failureMessage(error: unknown, detail: string, quietMode: boolean): string {
@@ -1031,32 +1293,66 @@ export class Dictation {
     return quietMode && kind !== "protocol" ? t(`quiet.${kind}`) : humanizeAsrError(detail);
   }
 
-  private async rememberFailure(error: unknown, durationMs: number): Promise<void> {
+  private async rememberFailure(
+    error: unknown,
+    durationMs: number,
+    priorId?: string,
+    translationTargetLanguage = this.translationTargetLanguage,
+    translationFailed = false,
+  ): Promise<void> {
     const kind = quietFailure(error);
     const detail = this.failureDetail(error);
-    const message = this.failureMessage(error, detail, true);
-    log.warn("dictation recognition failed", {
+    const message = translationFailed ? t("toast.translateFailedBody") : this.failureMessage(error, detail, true);
+    log.warn(translationFailed ? "dictation translation failed" : "dictation recognition failed", {
       provider: this.activeProvider, source: this.remoteSource ? "phone" : "desktop",
       quietMode: true, kind, detail,
     });
-    const settings = getSettings(), priorId = this.lastFailed?.historyId;
-    const id = priorId && getHistory().some(h => h.id === priorId) ? priorId : randomUUID();
-    const complete = this.cacheComplete && !this.captures.get(this.captureToken)?.issue && kind !== "integrity";
-    const audioFile = id === priorId ? getHistory().find(h => h.id === id)?.audioFile : await saveFailedAudio(id, this.allFrames);
-    const item: HistoryItem = { id, at: Date.now(), text: "", raw: "", durationMs, status: "failed", error: message, audioFile, provider: settings.asrProvider, source: this.remoteSource ? "phone" : undefined, quietMode: true, processing: DEFAULT_DESKTOP_QUIET_PROCESSING, failureKind: kind, audioComplete: complete, audioSamples: this.cachedSamples, timing: this.timingSnapshot(kind === "empty" ? "empty" : "error") };
-    if (id === priorId) updateHistoryItem(id, item); else addHistory(item);
-    this.lastFailed = complete ? { frames: this.allFrames, durationMs, remote: this.remoteSource, at: Date.now(), historyId: id } : null;
-    if (this.failedTimer) clearTimeout(this.failedTimer);
-    this.failedTimer = setTimeout(() => { this.lastFailed = null; this.failedTimer = null; }, RETRY_WINDOW_MS);
-    this.failedTimer.unref?.();
+    const prior = priorId ? getHistory().find(h => h.id === priorId) : undefined;
+    // A retry can finish after the user deletes its history entry.
+    if (!priorId || prior) {
+      const settings = getSettings();
+      const id = priorId ?? randomUUID();
+      const complete = this.cacheComplete && !this.captures.get(this.captureToken)?.issue && kind !== "integrity";
+      const audioFile = prior ? prior.audioFile : await saveFailedAudio(id, this.allFrames);
+      if (translationFailed && (this.pasteCancelled || this.translateAbort?.signal.aborted)) {
+        if (!prior && audioFile) {
+          try {
+            await rm(audioFile, { force: true });
+          } catch (error) {
+            log.warn("Failed to remove cancelled recording", error);
+          }
+        }
+        this.pasteCancelled = false;
+        this.abortFinish();
+        return;
+      }
+      const item: HistoryItem = {
+        id, translationTargetLanguage, at: Date.now(), text: "", raw: "", durationMs,
+        status: "failed", error: message, audioFile, provider: settings.asrProvider,
+        source: this.remoteSource ? "phone" : undefined, quietMode: true,
+        processing: DEFAULT_DESKTOP_QUIET_PROCESSING, failureKind: kind, audioComplete: complete,
+        audioSamples: this.cachedSamples, timing: this.timingSnapshot(kind === "empty" ? "empty" : "error"),
+      };
+      if (prior) updateHistoryItem(id, item); else addHistory(item);
+      if (!prior && audioFile) {
+        await pruneFailedAudio().catch(error => log.warn("pruneFailedAudio failed", error));
+      }
+      if (!this.retryingAudio && complete && this.cachedSamples > 0 && kind !== "empty") {
+        this.lastFailed = { frames: this.allFrames, durationMs, remote: this.remoteSource, at: Date.now(), historyId: id, translationTargetLanguage };
+        this.failedTimer = setTimeout(() => this.clearFailedRecording(), RETRY_WINDOW_MS);
+        this.failedTimer.unref?.();
+      }
+    }
     this.allFrames = []; this.partial = ""; this.busy = false;
-    this.report("error", message + (complete ? " · " + t("error.retryHint") : ""));
+    this.report("error", message + (this.lastFailed ? " · " + t("error.retryHint") : ""));
     this.deps.pushSettings();
+    if (translationFailed) this.deps.showToast(t("toast.translateFailed"), message);
   }
 
   /** 用户在目标输入框里手动改对了词：整批学进词典 + 同步修正历史条目 + 一条可撤销提示 */
   private learnCorrections(historyId: string, items: Diff[]): void {
     const settings = getSettings();
+    if (!settings.autoLearn) return;
     let hotwords = settings.hotwords;
     const learned: Diff[] = [];
     let skippedFull = false;
@@ -1114,8 +1410,9 @@ export class Dictation {
     });
   }
 
-  private async finalize(): Promise<void> {
+  private async finalize(retriedId?: string): Promise<void> {
     if (this.closingSession) return;
+    this.clearToggleTimer();
     const closing = Symbol("finalize");
     const captureToken = this.captureToken;
     this.closingSession = closing;
@@ -1150,7 +1447,45 @@ export class Dictation {
         await this.rememberFailure(new QuietRecognitionError("integrity", capture?.issue ?? "phone-drain"), Date.now() - this.startedAt);
         return;
       }
-      await this.finalizeSession();
+      await this.finalizeSession(retriedId);
+    } catch (error) {
+      if (ownsCompletion()) {
+        log.error("dictation finalize failed unexpectedly", error);
+        this.clearToggleTimer();
+        this.clearDiagnosisCapture();
+        const session = this.session; this.session = null;
+        const finishing = this.finishing; this.finishing = null;
+        const polishAbort = this.polishAbort; this.polishAbort = null;
+        const rewriteAbort = this.rewriteAbort; this.rewriteAbort = null;
+        const translateAbort = this.translateAbort; this.translateAbort = null;
+        this.rewriteTarget = null; this.rewriteWin = null;
+        this.allFrames = []; this.buffered = []; this.cachedSamples = 0;
+        this.busy = false;
+        this.finalizing = false;
+        this.partial = "";
+        this.state = "error";
+        this.owner = "hold";
+        this.translationTargetLanguage = undefined;
+        try { this.releaseEscape(); } catch (cleanupError) { log.warn("finalize cleanup releaseEscape failed", cleanupError); }
+        try { session?.cancel(); } catch (cleanupError) { log.warn("finalize cleanup session.cancel failed", cleanupError); }
+        try { finishing?.cancel(); } catch (cleanupError) { log.warn("finalize cleanup finishing.cancel failed", cleanupError); }
+        try { polishAbort?.abort(); } catch (cleanupError) { log.warn("finalize cleanup polishAbort failed", cleanupError); }
+        try { translateAbort?.abort(); } catch (cleanupError) { log.warn("finalize cleanup translateAbort failed", cleanupError); }
+        try { rewriteAbort?.abort(); } catch (cleanupError) { log.warn("finalize cleanup rewriteAbort failed", cleanupError); }
+        try { this.deps.recorder()?.webContents.send("recorder:stop"); } catch (cleanupError) { log.warn("finalize cleanup recorder:stop failed", cleanupError); }
+        try { this.unmute(); } catch (cleanupError) { log.warn("finalize cleanup unmute failed", cleanupError); }
+        let message = "Recording failed";
+        try {
+          message = humanizeAsrError(this.failureDetail(error));
+        } catch (formatError) {
+          log.warn("finalize cleanup format error failed", formatError);
+          try { message = t("quiet.protocol"); } catch { /* 翻译不可用时保留纯文本兜底 */ }
+        }
+        try { this.report("error", message); } catch (cleanupError) {
+          this.message = message;
+          log.warn("finalize cleanup report failed", cleanupError);
+        }
+      }
     } finally {
       // An older drain may settle while the next capture is recording or finalizing.
       if (ownsCompletion()) {
@@ -1160,7 +1495,8 @@ export class Dictation {
           // Esc 落在本句已落字之后：本句不受影响，但排队句已被作废，不能静默
           this.pasteCancelled = false;
           if (this.queueDropped) {
-            this.deps.showToast(t("toast.canceled"), t("toast.canceledQueuedBody"), undefined, 2500);
+            try { this.deps.showToast(t("toast.canceled"), t("toast.canceledQueuedBody"), undefined, 2500); }
+            catch (toastError) { log.warn("finalize cleanup queued-cancel toast failed", toastError); }
           }
         }
         this.queueDropped = false;
@@ -1168,6 +1504,11 @@ export class Dictation {
         this.resumeQueued();
       }
     }
+  }
+
+  private clearToggleTimer(): void {
+    if (this.toggleTimer) clearTimeout(this.toggleTimer);
+    this.toggleTimer = null;
   }
 
   private clearDiagnosisCapture(): void {
@@ -1212,14 +1553,15 @@ export class Dictation {
     } catch { this.failDiagnosis("本机诊断录音保存失败，请检查可用空间和目录权限。"); }
   }
 
-  private async finalizeSession(): Promise<void> {
+  private async finalizeSession(retriedId?: string): Promise<void> {
     const session = this.session;
     if (!session) return;
-    this.session = null;
     this.finalizing = true;
     this.pasteCancelled = false;
     this.queueDropped = false;
-    // 本次会话一开始就消费掉改写意图：空结果/异常提前退出时不能残留到下一次普通听写
+    // Consume the session intent before recognition can fail or be cancelled.
+    const translationTargetLanguage = this.translationTargetLanguage;
+    this.translationTargetLanguage = undefined;
     const rewriteTarget = this.rewriteTarget;
     this.rewriteTarget = null;
     const rewriteWin = this.rewriteWin;
@@ -1232,6 +1574,7 @@ export class Dictation {
     // Both capture sources share the shorter default, preserving explicit minimums.
     const minimumMs = settings.minRecordMs === 300 ? 200 : settings.minRecordMs;
     if (durationMs < minimumMs) {
+      this.session = null;
       session.cancel();
       this.busy = false;
       this.allFrames = []; this.buffered = []; this.cachedSamples = 0;
@@ -1246,6 +1589,7 @@ export class Dictation {
     let recognitionFinished = processingStarted;
 
     let raw = "";
+    this.session = null;
     this.finishing = session;
     this.finishCancelled = false;
     try {
@@ -1260,7 +1604,7 @@ export class Dictation {
         this.abortFinish();
         return;
       }
-      await this.rememberFailure(error, durationMs);
+      await this.rememberFailure(error, durationMs, retriedId, translationTargetLanguage);
       return;
     }
     this.finishing = null;
@@ -1270,22 +1614,30 @@ export class Dictation {
       this.abortFinish();
       return;
     }
-    // 本次是热键重试且成功：把之前的失败条目原地升级，后面 addHistory 前先清掉
-    const retriedId = this.lastFailed?.historyId;
-
     // 纯标点/无字词的识别产物（呼吸声、噪声段常被 ASR 输出为「。」）按无有效语音处理，不落字不入历史
     const noContent = !/[\p{L}\p{N}]/u.test(raw);
     if (!raw || noContent) {
-      await this.rememberFailure(new QuietRecognitionError("empty", "Empty transcript"), durationMs);
+      await this.rememberFailure(new QuietRecognitionError("empty", "Empty transcript"), durationMs, retriedId, translationTargetLanguage);
       return;
     }
 
-    this.lastFailed = null;
-    if (this.failedTimer) clearTimeout(this.failedTimer);
     // 没有 LLM 参与时只是本地清理，保持「识别中」，不让纯离线用户看到「润色中」
-    if (rewriteTarget || usesLlmPolish(settings)) this.report("polishing");
+    if (!translationTargetLanguage && (rewriteTarget || usesLlmPolish(settings))) this.report("polishing");
     let text: string;
-    if (rewriteTarget) {
+    if (translationTargetLanguage) {
+      const result = await this.translate(settings, raw, translationTargetLanguage);
+      if (this.pasteCancelled || (typeof result !== "string" && result.error === "aborted")) {
+        this.pasteCancelled = false;
+        this.abortFinish();
+        return;
+      }
+      if (typeof result !== "string") {
+        const kind = result.error === "timeout" || result.error === "network" ? result.error : "protocol";
+        await this.rememberFailure(new QuietRecognitionError(kind, result.error), durationMs, retriedId, translationTargetLanguage, true);
+        return;
+      }
+      text = result;
+    } else if (rewriteTarget) {
       this.rewriteAbort = new AbortController();
       const rewritten = await rewriteSelection(settings, rewriteTarget, raw, this.rewriteAbort.signal);
       this.rewriteAbort = null;
@@ -1335,16 +1687,20 @@ export class Dictation {
     const polishFinished = performance.now();
     let failed: string | undefined;
     let pastedOk = true;
-    const targetMoved = !rewriteTarget && this.targetWindow !== null && foregroundWindowKey() !== this.targetWindow;
+    const targetMoved = !this.retryingAudio && !rewriteTarget && this.targetWindow !== null && foregroundWindowKey() !== this.targetWindow;
     const noTarget =
-      !rewriteTarget && settings.autoPaste && (!hasPasteTarget() || !(await selfWindowPasteable()));
+      !this.retryingAudio && !rewriteTarget && settings.autoPaste && (!hasPasteTarget() || !(await selfWindowPasteable()));
     if (noTarget) {
       // 前台是桌面壳等非输入目标：盲发 Ctrl+V 会静默丢字，改为提示已存历史
       log.warn(`paste skipped: no input target (fg=${foregroundWindowKey() ?? "?"}), text kept in history`);
       this.deps.showToast(t("toast.noPasteTarget"), t("toast.noPasteTargetBody"));
     }
     // 改写模式：识别期间焦点切走时结果会落进当前前台窗口，粘贴前复核目标窗口未变
-    if (targetMoved) {
+    if (this.retryingAudio) {
+      clipboard.writeText(text);
+      pastedOk = false;
+      this.deps.showToast(t("history.retryDone"), t("quiet.candidateCopied"));
+    } else if (targetMoved) {
       clipboard.writeText(text);
       pastedOk = false;
       this.deps.showToast("输入位置已改变", "文字已保留在剪贴板和历史记录中，可在原位置粘贴。");
@@ -1395,6 +1751,7 @@ export class Dictation {
       addHistoryWithStats(
         {
           id: historyId,
+          translationTargetLanguage,
           timing,
           at: Date.now(),
           text,
@@ -1417,13 +1774,14 @@ export class Dictation {
       this.recentTimer.unref?.();
     }
     this.allFrames = [];
-    // 自纠错学习：落字成功后盯一会儿目标输入框，用户手改的词自动学进词典（改写模式不学，文本不是转写结果）
-    if (!rewriteTarget && settings.autoLearn && settings.autoPaste && !failed && pastedOk && !noTarget && /[\u4e00-\u9fff]|[A-Za-z]{3,}/.test(text)) {
+    // Only direct dictation is eligible for learning from edits.
+    if (!translationTargetLanguage && !rewriteTarget && getSettings().autoLearn && settings.autoPaste && !failed && pastedOk && !noTarget && /[\u4e00-\u9fff]|[A-Za-z]{3,}/.test(text)) {
       watchPastedText(
         text,
         (items) => this.learnCorrections(historyId, items),
         () => {
-          if (getSettings().learnInaccessibleDismissed) return;
+          const live = getSettings();
+          if (!live.autoLearn || live.learnInaccessibleDismissed) return;
           this.deps.showToast(
             t("toast.learnInaccessible"),
             t("toast.learnInaccessibleBody"),
@@ -1440,18 +1798,37 @@ export class Dictation {
       );
     }
 
-    this.busy = false;
     this.setPartial(text);
+    this.busy = false;
+    this.partial = "";
     this.report("idle");
-    setTimeout(() => {
-      if (this.state === "idle") this.setPartial("");
-    }, 1200);
   }
 
   private showNoSpeechToast(): void {
     const key = this.levels.snapshot().samples === 0 ? "quiet.noAudio" : "quiet.silent";
     this.deps.showToast(t("toast.noSpeech"), t(key));
   }
+}
 
-
+/** 主进程点按切换热键统一入口：测试麦克风期间直接拦截，空闲时经 runRecording 占位互斥。 */
+export function createToggleHotkeyHandler(deps: {
+  dictation: Pick<Dictation, "isBusy" | "hasPendingStart" | "toggle">;
+  microphoneTest: {
+    isTesting(): boolean;
+    runRecording<T>(action: () => T | Promise<T>): Promise<T>;
+  };
+  onMicUnavailable: () => void;
+}): (action: HotkeyAction) => Promise<void> {
+  return async (action: HotkeyAction) => {
+    if (deps.microphoneTest.isTesting()) return;
+    if (deps.dictation.isBusy() || deps.dictation.hasPendingStart()) {
+      await deps.dictation.toggle(action);
+      return;
+    }
+    try {
+      await deps.microphoneTest.runRecording(() => deps.dictation.toggle(action));
+    } catch {
+      deps.onMicUnavailable();
+    }
+  };
 }

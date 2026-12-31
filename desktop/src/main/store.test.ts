@@ -112,6 +112,66 @@ describe("smart polish setting persistence", () => {
 });
 
 
+describe("API keys bound to model base URLs", () => {
+  beforeEach(() => {
+    Object.assign(fixtures.stores.get("qingshuo")!.data.settings, {
+      asrBaseUrl: "https://asr.example/v1",
+      polishBaseUrl: "https://polish.example/v1",
+    });
+  });
+
+  it("keeps both local keys when imported URLs differ only in host case and trailing slashes", () => {
+    const settings = { asrBaseUrl: "https://ASR.example/v1/", polishBaseUrl: "https://POLISH.example/v1///" };
+    const parsed = parseConfigImport(JSON.stringify({ app: "qingshuo", settings }))!;
+    setSettings(parsed.settings);
+    expect(getSettings()).toMatchObject({ ...settings, asrApiKey: "local-asr-key", polishApiKey: "local-polish-key" });
+  });
+
+  it.each([
+    ["https://other.example/v1", "https://other.example/v1"],
+    ["https://asr.example/v2", "https://polish.example/v2"],
+    ["https://asr.example/v1?region=1", "https://polish.example/v1?region=1"],
+  ])("clears only the key for the changed endpoint (%s, %s)", (asrBaseUrl, polishBaseUrl) => {
+    const asr = parseConfigImport(JSON.stringify({ app: "qingshuo", settings: { asrBaseUrl } }))!;
+    setSettings(asr.settings);
+    expect(getSettings()).toMatchObject({ asrBaseUrl, asrApiKey: "", polishApiKey: "local-polish-key" });
+
+    setSettings({ asrApiKey: "local-asr-key" });
+    const polish = parseConfigImport(JSON.stringify({ app: "qingshuo", settings: { polishBaseUrl } }))!;
+    setSettings(polish.settings);
+    expect(getSettings()).toMatchObject({ polishBaseUrl, polishApiKey: "", asrApiKey: "local-asr-key" });
+  });
+
+  it.each([
+    ["old keys", "local-asr-key", "local-polish-key"],
+    ["padded old keys", "  local-asr-key ", " local-polish-key  "],
+    ["undefined keys", undefined, undefined],
+  ] as const)("clears %s when saving changed URLs", (_, asrApiKey, polishApiKey) => {
+    const urls = { asrBaseUrl: "https://asr.example/v2", polishBaseUrl: "https://polish.example/v2" };
+    const saved = setSettings({ ...urls, asrApiKey, polishApiKey });
+    const expected = { ...urls, asrApiKey: "", polishApiKey: "" };
+    expect(saved).toMatchObject(expected);
+    expect(getSettings()).toMatchObject(expected);
+  });
+
+  it("keeps local keys for explicit undefined when URLs are omitted or equivalent", () => {
+    const keys = { asrApiKey: undefined, polishApiKey: undefined };
+    const expected = { asrApiKey: "local-asr-key", polishApiKey: "local-polish-key" };
+    expect(setSettings(keys)).toMatchObject(expected);
+    expect(setSettings({ ...keys, asrBaseUrl: "https://ASR.example/v1/", polishBaseUrl: "https://POLISH.example/v1/" })).toMatchObject(expected);
+    expect(getSettings()).toMatchObject(expected);
+  });
+
+  it("saves explicit replacement keys together with new URLs", () => {
+    const patch = {
+      asrBaseUrl: "https://new-asr.example", asrApiKey: "new-asr-key",
+      polishBaseUrl: "https://new-polish.example", polishApiKey: "new-polish-key",
+    };
+    setSettings(patch);
+    expect(getSettings()).toMatchObject(patch);
+  });
+});
+
 describe("Seed configuration persistence and portability", () => {
   const localCredentials = { seedAsrApiKey: "local-seed-key", seedAsrAppId: "local-seed-app", seedAsrAccessToken: "local-seed-token" };
 
@@ -215,5 +275,108 @@ describe("diagnostics export preference", () => {
   it("reports persistence failure instead of claiming a successful directory change", () => {
     fixtures.failWrites = true;
     expect(() => setSettings({ diagnosticsExportDir: "C:\\exports" })).toThrow("could not be saved");
+  });
+});
+
+describe("hotkeyMode persistence and validation", () => {
+  it("defaults to toggle when upgrading a legacy config missing hotkeyMode without reviving hotkeyToggle", () => {
+    const stored = fixtures.stores.get("qingshuo")!.data.settings;
+    delete stored.hotkeyMode;
+    expect(stored).not.toHaveProperty("hotkeyMode");
+    const current = getSettings();
+    expect(current.hotkeyMode).toBe("toggle");
+    expect(current).not.toHaveProperty("hotkeyToggle");
+  });
+
+  it("persists, exports, and imports toggle and hold cleanly", () => {
+    expect(setSettings({ hotkeyMode: "hold" }).hotkeyMode).toBe("hold");
+    expect(getSettings().hotkeyMode).toBe("hold");
+    const exported = buildConfigExport();
+    expect(exported.settings.hotkeyMode).toBe("hold");
+    expect(exported.settings).not.toHaveProperty("hotkeyToggle");
+
+    setSettings({ hotkeyMode: "toggle" });
+    const parsed = parseConfigImport(JSON.stringify(exported))!;
+    expect(parsed.ignored).toBe(0);
+    expect(parsed.settings.hotkeyMode).toBe("hold");
+    expect(setSettings(parsed.settings).hotkeyMode).toBe("hold");
+  });
+
+  it.each(["double-tap", "", null, 123, true])("falls back to toggle for invalid runtime hotkeyMode %j", invalid => {
+    fixtures.stores.get("qingshuo")!.data.settings.hotkeyMode = invalid;
+    expect(getSettings().hotkeyMode).toBe("toggle");
+    expect(setSettings({ hotkeyMode: invalid as Settings["hotkeyMode"] }).hotkeyMode).toBe("toggle");
+  });
+
+  it.each(["double-tap", "", null, 123, false])("ignores invalid imported hotkeyMode %j while keeping valid fields", invalid => {
+    const parsed = parseConfigImport(JSON.stringify({ app: "qingshuo", settings: { hotkeyMode: invalid, hotkeyToggle: "Alt+Q", theme: "dark" } }))!;
+    expect(parsed).toEqual({ settings: { theme: "dark" }, ignored: 2 });
+    expect(parsed.settings).not.toHaveProperty("hotkeyMode");
+    expect(parsed.settings).not.toHaveProperty("hotkeyToggle");
+  });
+});
+
+describe("write failure consistency for autoLearn and hotkeyMode", () => {
+  it("returns the actual persisted state instead of an unsaved value when writing fails", () => {
+    setSettings({ autoLearn: true, hotkeyMode: "toggle" });
+    fixtures.failWrites = true;
+    expect(setSettings({ autoLearn: false }).autoLearn).toBe(true);
+    expect(getSettings().autoLearn).toBe(true);
+    expect(setSettings({ hotkeyMode: "hold" }).hotkeyMode).toBe("toggle");
+    expect(getSettings().hotkeyMode).toBe("toggle");
+  });
+});
+
+describe("translation preferences", () => {
+  it.each([
+    ["darwin", "RightAlt", "RightAlt", "RightCtrl"],
+    ["darwin", "F8", "RightAlt", "RightAlt"],
+    ["darwin", "RightAlt", "F8", "F8"],
+    ["darwin", "RightAlt", "Off", "Off"],
+    ["win32", "RightAlt", "RightAlt", "RightAlt"],
+  ])("reads %s shortcuts %s and %s with translation %s", (platform, hotkeyHold, hotkeyTranslation, expected) => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+    try {
+      const data = fixtures.stores.get("qingshuo")!.data;
+      Object.assign(data.settings, { hotkeyHold, hotkeyTranslation });
+      expect(getSettings()).toMatchObject({ hotkeyHold, hotkeyTranslation: expected });
+      expect(data.settings.hotkeyTranslation).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns and persists the migrated macOS shortcuts immediately on import", () => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
+    try {
+      const settings = { hotkeyHold: "RightAlt", hotkeyTranslation: "RightAlt" };
+      const imported = parseConfigImport(JSON.stringify({ ...buildConfigExport(), settings }));
+      const expected = { hotkeyHold: "RightAlt", hotkeyTranslation: "RightCtrl" };
+      expect(setSettings(imported!.settings)).toMatchObject(expected);
+      expect(fixtures.stores.get("qingshuo")!.data.settings).toMatchObject(expected);
+      expect(setSettings({ hotkeyTranslation: "Off" }).hotkeyTranslation).toBe("Off");
+      expect(setSettings({ hotkeyTranslation: "RightAlt" })).toMatchObject(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses distinct platform defaults and preserves a valid target and binding", () => {
+    expect(getSettings()).toMatchObject({
+      translationTargetLanguage: "en",
+      hotkeyTranslation: process.platform === "darwin" ? "RightCtrl" : "RightAlt",
+    });
+    setSettings({ translationTargetLanguage: "zh-TW", hotkeyTranslation: "Off" });
+    expect(getSettings()).toMatchObject({ translationTargetLanguage: "zh-TW", hotkeyTranslation: "Off" });
+    expect(parseConfigImport(JSON.stringify(buildConfigExport()))?.settings.translationTargetLanguage).toBe("zh-TW");
+  });
+
+  it.each(["EN", " en", "zh", "", null, 1, ["en"]])("rejects invalid target %j", invalid => {
+    fixtures.stores.get("qingshuo")!.data.settings.translationTargetLanguage = invalid;
+    expect(getSettings().translationTargetLanguage).toBe("en");
+    setSettings({ translationTargetLanguage: "ko" });
+    expect(setSettings({ translationTargetLanguage: invalid as Settings["translationTargetLanguage"] }).translationTargetLanguage).toBe("en");
+    const parsed = parseConfigImport(JSON.stringify({ app: "qingshuo", settings: { translationTargetLanguage: invalid, hotkeyQuestion: "F7" } }));
+    expect(parsed).toEqual({ settings: {}, ignored: 2 });
   });
 });

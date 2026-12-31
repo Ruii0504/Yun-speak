@@ -1,7 +1,7 @@
+import { useTranslation } from "../../TranslationContext";
 import { useId, type ReactNode } from "react";
 import { AudioLines, Info, RefreshCw } from "lucide-react";
 import { RemoteMicConnection } from "../../components/RemoteMicConnection";
-import { getT } from "../../i18n";
 import type { PrototypeAudioState } from "./prototypeTypes";
 import { useMicrophonePreferences } from "./useMicrophonePreferences";
 import "./AudioPreferencesSection.css";
@@ -12,19 +12,21 @@ interface AudioProps {
 }
 
 export function RemoteAudioControls({ value, onChange }: AudioProps) {
+  const t = useTranslation();
   const prefix = useId();
   return (
     <div className="qs-audio-remote">
       <div className="qs-settings-row">
-        <div className="qs-audio-label"><span id={prefix + "-remote"}>手机麦克风</span><span className="qs-settings-info" tabIndex={0} aria-label="手机连接方式说明" title="手机与电脑连接同一局域网，用轻说安卓 App 扫码。"><Info size={15} aria-hidden="true" /></span></div>
+        <div className="qs-audio-label"><span id={prefix + "-remote"}>{t("settings.remoteMic")}</span><span className="qs-settings-info" tabIndex={0} aria-label={t("ui.phoneHelp")} title={t("settings.remoteMicHint")}><Info size={15} aria-hidden="true" /></span></div>
         <button type="button" className="qs-audio-switch" role="switch" aria-checked={value.remoteEnabled} aria-labelledby={prefix + "-remote"} onClick={() => onChange({ ...value, remoteEnabled: !value.remoteEnabled, remoteMode: "lan" })}><span /></button>
       </div>
-      <RemoteMicConnection t={getT("zh-CN", "zh-CN")} enabled={value.remoteEnabled} />
+      <RemoteMicConnection t={t} enabled={value.remoteEnabled} />
     </div>
   );
 }
 
 export function AudioPreferencesSection({ value, onChange, remoteMic }: AudioProps & { remoteMic?: ReactNode }) {
+  const t = useTranslation();
   const prefix = useId();
   const microphone = useMicrophonePreferences(value, onChange);
   const { devices, deviceStatus, deviceError, error, phase, level, isDictating } = microphone;
@@ -32,25 +34,25 @@ export function AudioPreferencesSection({ value, onChange, remoteMic }: AudioPro
   const unknownDevice = Boolean(value.deviceId && !devices.some(device => device.deviceId === value.deviceId));
   const needsStop = phase === "testing" || phase === "stopError";
   const message = error || deviceError || (deviceStatus === "ready" && unknownDevice
-    ? "所选麦克风不可用，请检查连接或重新选择。"
+    ? t("ui.unavailable")
     : "");
-  const buttonLabel = phase === "saving" ? "保存中…" : phase === "starting" ? "启动中…" : phase === "stopping" ? "停止中…" : phase === "stopError" ? "重试停止" : phase === "testing" ? "停止测试" : "测试";
-  const status = phase === "saving" ? "正在保存麦克风设置…"
-    : phase === "starting" ? "正在检查设备并请求麦克风访问…"
-    : phase === "stopping" ? "正在停止麦克风测试…"
-    : phase === "testing" ? level === null ? "等待麦克风声级数据…" : level === 0 ? "未检测到声音，请对着麦克风说话。" : "请说话，观察输入声级。"
-    : isDictating ? "正在处理口述，结束后可测试麦克风。"
-    : deviceStatus === "loading" ? "正在读取麦克风列表…"
-    : deviceStatus === "ready" && !devices.length ? "未发现麦克风，请检查连接及系统权限后刷新，或测试系统默认设备。"
+  const buttonLabel = phase === "saving" ? t("diagnosis.legacy.saving") : phase === "starting" ? t("ui.starting") : phase === "stopping" ? t("ui.stopping") : phase === "stopError" ? t("ui.retryStop") : phase === "testing" ? t("ui.stopTest") : t("ui.test");
+  const status = phase === "saving" ? t("ui.savingMic")
+    : phase === "starting" ? t("ui.requestingMic")
+    : phase === "stopping" ? t("ui.stoppingMic")
+    : phase === "testing" ? level === null ? t("ui.waitingMic") : level === 0 ? t("ui.silent") : t("ui.speak")
+    : isDictating ? t("ui.dictating")
+    : deviceStatus === "loading" ? t("ui.loadingMics")
+    : deviceStatus === "ready" && !devices.length ? t("ui.noMics")
     : "";
   const percent = level === null ? 0 : Math.round(level * 100);
 
   return (
     <section className="qs-settings-section" id="settings-audio" aria-labelledby="settings-audio-heading">
-      <h2 className="qs-settings-section-heading" id="settings-audio-heading"><AudioLines size={19} aria-hidden="true" />音频</h2>
+      <h2 className="qs-settings-section-heading" id="settings-audio-heading"><AudioLines size={19} aria-hidden="true" />{t("ui.audio")}</h2>
       <div className="qs-audio-computer">
         <div className="qs-settings-row qs-audio-device-row" aria-busy={pending || deviceStatus === "loading"}>
-          <label htmlFor={prefix + "-device"}>麦克风</label>
+          <label htmlFor={prefix + "-device"}>{t("ui.mic")}</label>
           <div className="qs-audio-device-controls">
             <select
               id={prefix + "-device"}
@@ -61,15 +63,15 @@ export function AudioPreferencesSection({ value, onChange, remoteMic }: AudioPro
               aria-invalid={Boolean(message)}
               onChange={event => { void microphone.selectDevice(event.target.value); }}
             >
-              <option value="">系统默认麦克风</option>
-              {unknownDevice && <option value={value.deviceId} disabled>{deviceStatus === "loading" ? "正在查找已选麦克风…" : deviceStatus === "error" ? "无法读取已选麦克风，请刷新" : "所选麦克风不可用，请重新选择"}</option>}
-              {devices.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label || `未命名麦克风（${device.deviceId.slice(0, 8)}）`}</option>)}
+              <option value="">{t("ui.defaultMic")}</option>
+              {unknownDevice && <option value={value.deviceId} disabled>{deviceStatus === "loading" ? t("ui.findingMic") : deviceStatus === "error" ? t("ui.readMicFailed") : t("ui.selectMic")}</option>}
+              {devices.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label || t("ui.unnamedMic", { id: device.deviceId.slice(0, 8) })}</option>)}
             </select>
             <button
               type="button"
               className="qs-settings-button qs-audio-refresh"
-              aria-label="刷新麦克风列表"
-              title="刷新麦克风列表"
+              aria-label={t("ui.refreshMics")}
+              title={t("ui.refreshMics")}
               disabled={pending || needsStop || deviceStatus === "loading"}
               onClick={() => { void microphone.refreshDevices(); }}
             ><RefreshCw size={16} aria-hidden="true" /></button>
@@ -83,12 +85,12 @@ export function AudioPreferencesSection({ value, onChange, remoteMic }: AudioPro
             >{buttonLabel}</button>
           </div>
         </div>
-        <p className="qs-audio-help" id={prefix + "-help"}>选择输入设备，测试实时声级，15 秒后自动停止。</p>
+        <p className="qs-audio-help" id={prefix + "-help"}>{t("ui.micHelp")}</p>
         <p className="qs-audio-status" id={prefix + "-status"} role="status">{status}</p>
         {phase === "testing" && (
           <div className="qs-audio-level">
-            <span className="qs-audio-level-label" id={prefix + "-level"}>输入声级</span>
-            <meter aria-labelledby={prefix + "-level"} min={0} max={100} value={percent} aria-valuetext={level === null ? "等待声级数据" : `${percent}%`} />
+            <span className="qs-audio-level-label" id={prefix + "-level"}>{t("ui.level")}</span>
+            <meter aria-labelledby={prefix + "-level"} min={0} max={100} value={percent} aria-valuetext={level === null ? t("ui.waitingLevel") : `${percent}%`} />
             <span className="qs-audio-level-value" aria-hidden="true">{level === null ? "—" : `${percent}%`}</span>
           </div>
         )}

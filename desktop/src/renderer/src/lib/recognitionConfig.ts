@@ -1,3 +1,4 @@
+import { getT, type Translator } from "../i18n";
 import type { Settings } from "../../../shared/types";
 
 export type RecognitionProvider = Settings["asrProvider"];
@@ -5,27 +6,30 @@ export type SeedAsrSettings = Partial<Pick<Settings, "seedAsrAuthMode" | "seedAs
 export type RecognitionSettings = Settings;
 export const SEED_RESOURCE_DURATION = "volc.seedasr.sauc.duration";
 export const SEED_RESOURCE_CONCURRENT = "volc.seedasr.sauc.concurrent";
-export const RECOGNITION_PROVIDERS: { value: RecognitionProvider; label: string }[] = [
-  { value: "seed-asr", label: "豆包 Seed-ASR 2.0（官方）" },
-  { value: "doubao", label: "豆包网页登录通道" },
-  { value: "openai", label: "自定义兼容接口" },
-  { value: "chatgpt", label: "ChatGPT 网页登录通道" },
-  { value: "local", label: "本地语音识别" },
+export const recognitionProviders = (t: Translator): { value: RecognitionProvider; label: string }[] => [
+  { value: "seed-asr", label: t("ui.seedAsr") },
+  { value: "doubao", label: t("ui.doubao") },
+  { value: "openai", label: t("ui.compatible") },
+  { value: "chatgpt", label: t("ui.chatgpt") },
+  { value: "local", label: t("ui.localAsr") },
 ];
-export function seedCredentialError(config: SeedAsrSettings): string {
+export function seedCredentialError(config: SeedAsrSettings, t: Translator = getT("zh-CN", "zh-CN")): string {
   if (config.seedAsrAuthMode === "legacy") {
-    if (!config.seedAsrAppId?.trim() || !config.seedAsrAccessToken?.trim()) return "请填写 APP ID 和 Access Token，保存后重试。";
-  } else if (!config.seedAsrApiKey?.trim()) return "请填写 Seed-ASR API Key，保存后重试。";
+    if (!config.seedAsrAppId?.trim() || !config.seedAsrAccessToken?.trim()) return t("ui.needLegacy");
+  } else if (!config.seedAsrApiKey?.trim()) return t("ui.needSeed");
   return "";
 }
-export function recognitionCredentialError(settings: RecognitionSettings): string {
-  if (settings.asrProvider === "seed-asr") return seedCredentialError(settings);
-  if (settings.asrProvider === "openai" && (!settings.asrBaseUrl?.trim() || !settings.asrModel?.trim())) return "请先配置语音识别接口地址和模型；需要鉴权的服务还需填写 API Key。";
+export function recognitionCredentialError(settings: RecognitionSettings, t: Translator = getT("zh-CN", "zh-CN")): string {
+  if (settings.asrProvider === "seed-asr") return seedCredentialError(settings, t);
+  if (settings.asrProvider === "openai" && (!settings.asrBaseUrl?.trim() || !settings.asrModel?.trim())) return t("ui.needConfig");
   return "";
 }
 type RecognitionSecrets = SeedAsrSettings & { asrApiKey?: string; polishApiKey?: string };
 /** Mask all credential snapshots together, before truncation or presentation. */
 export function redactRecognitionError(message: string, ...snapshots: RecognitionSecrets[]): string {
+  return localizedRecognitionError(getT("zh-CN", "zh-CN"), message, ...snapshots);
+}
+export function localizedRecognitionError(t: Translator, message: string, ...snapshots: RecognitionSecrets[]): string {
   const variants = new Set<string>();
   for (const settings of snapshots) {
     for (const secret of [settings.seedAsrApiKey, settings.seedAsrAppId, settings.seedAsrAccessToken, settings.asrApiKey, settings.polishApiKey]) {
@@ -39,6 +43,6 @@ export function redactRecognitionError(message: string, ...snapshots: Recognitio
   }
   // One pass, longest first: a short key must not expose the suffix of a longer key.
   const alternatives = [...variants].sort((a, b) => b.length - a.length).map(value => value.replace(/[.*+?^{}()|[\]\\$]/g, "\\$&"));
-  const text = alternatives.length ? message.replace(new RegExp(alternatives.join("|"), "g"), () => "[已隐藏]") : message;
+  const text = alternatives.length ? message.replace(new RegExp(alternatives.join("|"), "g"), () => t("ui.redacted")) : message;
   return text.slice(0, 600);
 }

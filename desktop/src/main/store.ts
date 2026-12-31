@@ -4,10 +4,11 @@ import { app } from "electron";
 import Store from "electron-store";
 import log from "electron-log/main.js";
 import { LOCAL_MODEL_IDS, RETIRED_LOCAL_MODEL_IDS, SENSEVOICE } from "../shared/localModels";
-import type { HistoryItem, Settings, Stats } from "../shared/types";
+import { TRANSLATION_TARGET_LANGUAGES, type HistoryItem, type Settings, type Stats } from "../shared/types";
 import { validateAsrSettingsPatch } from "../shared/asr-config";
 import { EMPTY_STATS, countWords, legacySavedMs, savedMsFor } from "../shared/stats";
 import { resolveLanguage } from "../shared/i18n";
+import { normalizeBaseUrl } from "../shared/url";
 import { DEFAULT_DESKTOP_QUIET_PROCESSING } from "./quiet-audio";
 
 // 系统语言决定默认识别语言与简繁输出；本地模型默认统一 SenseVoice（唯一内置、官方分发的模型）。只影响全新用户默认值
@@ -16,15 +17,19 @@ const CJK_LOCALE = /^(zh|ja|ko|yue)/.test(SYS_LOCALE);
 // 繁体区（台港澳 / Hant）默认不强制简体，否则 whisper 用户的繁体输出会被改写
 const HANT_LOCALE = /^zh-(hant|tw|hk|mo)/.test(SYS_LOCALE);
 
+export const LOCALE_DEFAULT_LANGUAGE = CJK_LOCALE ? (SYS_LOCALE.startsWith("yue") ? "yue" : SYS_LOCALE.slice(0, 2)) : "en";
+
 export const DEFAULT_SETTINGS: Settings = {
   // MacBook 内置键盘与 Magic Keyboard 没有右 Ctrl，mac 默认用右 Option（左右 Option 所有 Mac 键盘都有）
   hotkeyHold: process.platform === "darwin" ? "RightAlt" : "RightCtrl",
+  hotkeyMode: "toggle",
   hotkeyRewrite: "F8",
-  hotkeyTranslation: "RightAlt",
-  hotkeyQuestion: "RightAlt+RightCtrl",
+  hotkeyTranslation: process.platform === "darwin" ? "RightCtrl" : "RightAlt",
+  translationTargetLanguage: "en",
   holdDelayMs: 120,
   minRecordMs: 300,
-  language: CJK_LOCALE ? (SYS_LOCALE.startsWith("yue") ? "yue" : SYS_LOCALE.slice(0, 2)) : "en",
+  language: "auto",
+  languageAutoMigrated: true,
   uiLanguage: "system",
   theme: "system",
   panelPosition: "auto",
@@ -205,7 +210,9 @@ try {
   if (Object.hasOwn(store.store, "personas")) store.delete("personas" as keyof Schema);
   const saved = store.get("settings");
   const current = knownSettings(saved);
-  if (Object.keys(current).length !== Object.keys(saved).length) store.set("settings", { ...DEFAULT_SETTINGS, ...current });
+  if (Object.keys(current).length !== Object.keys(saved).length) {
+    store.set("settings", { ...DEFAULT_SETTINGS, ...current, languageAutoMigrated: saved.languageAutoMigrated });
+  }
   let changed = false;
   const history = historyStore.get("history").map((item) => {
     const old = item as HistoryItem & { personaName?: string; personaId?: string };
@@ -261,22 +268,55 @@ export function setWindowBounds(bounds: WindowBounds): void {
 
 /** Keep retired or unknown fields out of runtime settings, exports and future writes. */
 function knownSettings(settings: Partial<Settings>): Partial<Settings> {
-  return Object.fromEntries(Object.entries(settings).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS, key)));
+  const known: Partial<Settings> = Object.fromEntries(Object.entries(settings).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS, key)));
+  if ("language" in known) known.language = normalizeLanguage(known.language);
+  if ("translationTargetLanguage" in known && !TRANSLATION_TARGET_LANGUAGES.includes(known.translationTargetLanguage!)) {
+    known.translationTargetLanguage = DEFAULT_SETTINGS.translationTargetLanguage;
+  }
+  return known;
 }
 
+function normalizeTranslationHotkey(settings: Settings): void {
+  if (process.platform === "darwin" && settings.hotkeyHold === "RightAlt" && settings.hotkeyTranslation === "RightAlt") {
+    settings.hotkeyTranslation = "RightCtrl";
+  }
+}
+
+function normalizeLanguage(language: string | undefined): string {
+  const trimmed = language?.trim();
+  return !trimmed || /\s/.test(trimmed) ? DEFAULT_SETTINGS.language : trimmed;
+}
+
+let migratingSettings = false;
+
 export function getSettings(): Settings {
-  let stored = store.get("settings");
-  // The adaptive processing migration is independent of retired phone settings.
+  const stored = store.get("settings");
   const normalized: Settings = { ...stored, quietProcessing: "adaptive", quietFallbackProcessing: "adaptive", quietFixedGainDb: undefined, quietFixedGainMigrated: true };
-  if (stored.quietProcessing !== normalized.quietProcessing ||
+  normalized.language = normalizeLanguage(stored.language);
+  if (stored.languageAutoMigrated !== true) {
+    if (normalized.language === "zh") {
+      normalized.language = "auto";
+    }
+    normalized.languageAutoMigrated = true;
+  }
+  normalizeTranslationHotkey(normalized);
+  const needsMigration = stored.hotkeyTranslation !== normalized.hotkeyTranslation ||
+      stored.quietProcessing !== normalized.quietProcessing ||
       stored.quietFallbackProcessing !== normalized.quietFallbackProcessing ||
       stored.quietFixedGainDb !== normalized.quietFixedGainDb ||
-      stored.quietFixedGainMigrated !== normalized.quietFixedGainMigrated) {
-    if (persist("settings", normalized, true, "Adaptive desktop processing migration failed")) stored = normalized;
-    else stored = { ...stored, quietProcessing: "adaptive", quietFallbackProcessing: "adaptive", quietFixedGainDb: undefined, quietFixedGainMigrated: true };
+      stored.quietFixedGainMigrated !== normalized.quietFixedGainMigrated ||
+      stored.languageAutoMigrated !== normalized.languageAutoMigrated ||
+      stored.language !== normalized.language;
+  // A write failure can synchronously read settings again to localize the notification.
+  if (needsMigration && !migratingSettings) {
+    migratingSettings = true;
+    try {
+      persist("settings", normalized, true, "Desktop settings migration failed");
+    } finally {
+      migratingSettings = false;
+    }
   }
-  const merged = { ...DEFAULT_SETTINGS, ...knownSettings(stored),
-    quietProcessing: "adaptive" as const, quietFallbackProcessing: "adaptive" as const, quietFixedGainDb: undefined, quietFixedGainMigrated: true };
+  const merged = { ...DEFAULT_SETTINGS, ...knownSettings(normalized) };
   // 旧配置没有 localModel 字段时按识别语言回落：CJK 语言下 Parakeet 输出拉丁化文本，近乎不可用
   if (stored.localModel === undefined && /^(zh|ja|ko|yue)/.test(merged.language)) {
     merged.localModel = "sensevoice-small";
@@ -288,6 +328,9 @@ export function getSettings(): Settings {
   }
   // 运行时统一 LAN，读取不依赖迁移写盘成功。
   merged.remoteMicMode = "lan";
+  if (merged.hotkeyMode !== "toggle" && merged.hotkeyMode !== "hold") {
+    merged.hotkeyMode = DEFAULT_SETTINGS.hotkeyMode;
+  }
   return merged;
 }
 
@@ -316,6 +359,9 @@ export function setSettings(patch: Partial<Settings>): Settings {
   // 旧窗口或配置导入可能仍提交 relay，不能重新激活隐藏的连接方式。
   const current = getSettings();
   const submitted = knownSettings(patch);
+  if ("hotkeyMode" in submitted && submitted.hotkeyMode !== "toggle" && submitted.hotkeyMode !== "hold") {
+    submitted.hotkeyMode = DEFAULT_SETTINGS.hotkeyMode;
+  }
   const hasQuietProcessing = Object.hasOwn(submitted, "quietProcessing") && submitted.quietProcessing !== undefined;
   // Legacy windows and imports may still submit a desktop mode. Accept the patch shape,
   // then discard the old choice so it cannot reactivate a fixed-gain desktop path.
@@ -324,17 +370,28 @@ export function setSettings(patch: Partial<Settings>): Settings {
   submitted.quietFixedGainDb = undefined;
   submitted.quietFixedGainMigrated = true;
   const next: Settings = { ...current, ...submitted, remoteMicMode: "lan", quietProcessing: "adaptive", quietFallbackProcessing: "adaptive", quietFixedGainDb: undefined, quietFixedGainMigrated: true };
+  next.asrApiKey ??= current.asrApiKey ?? "";
+  if ("asrBaseUrl" in submitted && next.asrApiKey.trim() === (current.asrApiKey ?? "").trim() &&
+      normalizeBaseUrl(submitted.asrBaseUrl ?? "") !== normalizeBaseUrl(current.asrBaseUrl)) {
+    next.asrApiKey = "";
+  }
+  next.polishApiKey ??= current.polishApiKey ?? "";
+  if ("polishBaseUrl" in submitted && next.polishApiKey.trim() === (current.polishApiKey ?? "").trim() &&
+      normalizeBaseUrl(submitted.polishBaseUrl ?? "") !== normalizeBaseUrl(current.polishBaseUrl)) {
+    next.polishApiKey = "";
+  }
+  normalizeTranslationHotkey(next);
   const saved = persist("settings", next, true);
   if (!saved && hasQuietProcessing) throw new Error("\u684c\u9762\u5904\u7406\u8bbe\u7f6e\u672a\u80fd\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u5e94\u7528\u6570\u636e\u76ee\u5f55\u662f\u5426\u53ef\u5199\u3002");
   if (!saved && "diagnosticsExportDir" in patch) throw new Error("Diagnostics export directory could not be saved; check application data directory permissions.");
   if (!saved && "quietMode" in patch) throw new Error("轻声设置未能保存，请检查应用数据目录是否可写。");
   if (!saved && "polishEnabled" in patch) throw new Error("智能润色设置未能保存，请检查应用数据目录是否可写。");
-  return next;
+  return saved ? next : current;
 }
 
 /** 不随导出文件流转的字段：凭证明文落盘有泄露风险，micDeviceId 绑定本机音频设备 */
 // Migration completion is machine-local; old import fields are ignored and counted.
-const NON_PORTABLE_KEYS: ReadonlyArray<keyof Settings> = ["polishApiKey", "asrApiKey", "doubaoAppKey", "micDeviceId", "seedAsrApiKey", "seedAsrAppId", "seedAsrAccessToken", "quietMode", "quietProcessing", "quietFixedGainDb", "quietFallbackProcessing", "quietFixedGainMigrated"];
+const NON_PORTABLE_KEYS: ReadonlyArray<keyof Settings> = ["polishApiKey", "asrApiKey", "doubaoAppKey", "micDeviceId", "seedAsrApiKey", "seedAsrAppId", "seedAsrAccessToken", "quietMode", "quietProcessing", "quietFixedGainDb", "quietFallbackProcessing", "quietFixedGainMigrated", "languageAutoMigrated"];
 
 export interface ConfigExport {
   app: "qingshuo";
@@ -387,6 +444,7 @@ export function parseConfigImport(
     }
     Object.assign(patch, { [key]: value });
   }
+  if (patch.language !== undefined) patch.language = normalizeLanguage(patch.language);
   // localModel 写入白名外的 id 会让听写陷入缺模型死态：非法值不导入，保留本机现值
   if (patch.localModel !== undefined && !LOCAL_MODEL_IDS.includes(patch.localModel)) {
     delete patch.localModel;
@@ -400,6 +458,14 @@ export function parseConfigImport(
   // streamingCaptions 只认布尔：非布尔（含 0/1 数字惯用误写）一律不导入，保留默认关
   if (patch.streamingCaptions !== undefined && typeof patch.streamingCaptions !== "boolean") {
     delete patch.streamingCaptions;
+    ignored++;
+  }
+  if (patch.translationTargetLanguage !== undefined && !TRANSLATION_TARGET_LANGUAGES.includes(patch.translationTargetLanguage)) {
+    delete patch.translationTargetLanguage;
+    ignored++;
+  }
+  if (patch.hotkeyMode !== undefined && patch.hotkeyMode !== "toggle" && patch.hotkeyMode !== "hold") {
+    delete patch.hotkeyMode;
     ignored++;
   }
   for (const key of ["asrProvider", "seedAsrAuthMode", "seedAsrResourceId"] as const) {

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { createServer, type Server } from "node:https";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,8 @@ import { phonePage } from "../../../relay/src/phone";
 import type { PhoneCaptureEvidence } from "./phone-capture-tap";
 import { PhoneCaptureReceiver, type PhoneCaptureStart, type PhoneCaptureTiming } from "./phone-capture";
 import { relayAddress } from "./relay-address";
-import { certificateFingerprint, discoverLanAddresses, lanPairingUrl, reusableLanCertificate } from "./lan-pairing";
+import { certificateFingerprint, discoverLanAddresses, isLoopbackIpv4, lanPairingUrl, reusableLanCertificate, usbPairingUrl } from "./lan-pairing";
+import { androidUpdateRoot, handleAndroidUpdate } from "./android-update";
 
 const PORT_BASE = 43117;
 const PORT_TRIES = 10;
@@ -79,15 +81,22 @@ async function loadCert(): Promise<{ key: string; cert: string }> {
 
 async function lanLinks(port: number, pairingToken: string, fingerprint: string): Promise<NonNullable<RemoteMicInfo["lanAddresses"]>> {
   const addresses = discoverLanAddresses(networkInterfaces());
-  if (!addresses.length) throw new Error("未找到可用的局域网地址，请将电脑连接到与手机相通的 Wi-Fi 或有线网络。");
+  addresses.push({ address: "127.0.0.1", label: "USB (127.0.0.1)" });
   return Promise.all(addresses.map(async address => {
-    const url = lanPairingUrl(address.address, port, pairingToken, fingerprint);
+    const url = isLoopbackIpv4(address.address)
+      ? usbPairingUrl(port, pairingToken, fingerprint)
+      : lanPairingUrl(address.address, port, pairingToken, fingerprint);
     return { ...address, url, qrDataUrl: await QRCode.toDataURL(url, { margin: 1, width: 260 }) };
   }));
 }
 
-function allowedLanOrigin(host: string | undefined): string | null {
+function allowedLanOrigin(req: IncomingMessage): string | null {
+  const host = req.headers.host;
   if (!host || !lanPort || !info.lanAddresses?.some(item => host === item.address + ":" + lanPort)) return null;
+  if (host === "127.0.0.1:" + lanPort) {
+    const peer = req.socket.remoteAddress;
+    if (peer !== "127.0.0.1" && peer !== "::ffff:127.0.0.1" && peer !== "::1") return null;
+  }
   return "https://" + host;
 }
 
@@ -250,16 +259,16 @@ export async function startRemoteMic(mode: "lan" | "relay" = "lan", relayUrl = "
   if (server || relayWs) return remoteMicInfo();
   if (mode === "relay") return startRelayMic(relayUrl.trim(), relayRoomId || newPairCode());
   const d = deps; if (!d) throw new Error("remote mic not configured");
-  // Fail before opening any listener when this computer has no usable LAN adapter.
-  if (!discoverLanAddresses(networkInterfaces()).length) throw new Error("未找到可用的局域网地址，请将电脑连接到与手机相通的 Wi-Fi 或有线网络。");
   const pairingToken = randomBytes(16).toString("hex");
   const { key, cert } = await loadCert();
   const fingerprint = certificateFingerprint(cert);
   const srv = createServer({ key, cert, handshakeTimeout: 10_000 }, (req, res) => {
-    const origin = allowedLanOrigin(req.headers.host);
+    const origin = allowedLanOrigin(req);
     const url = requestUrl(req.url);
     res.setHeader("Cache-Control", "no-store"); res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
+    if (handleAndroidUpdate(req, res, url, origin, pairingToken,
+      () => androidUpdateRoot(app.getAppPath(), app.isPackaged, process.resourcesPath))) return;
     if (req.method === "GET" && origin && url && url.pathname === "/" && url.searchParams.getAll("t").length === 1 && url.searchParams.get("t") === pairingToken && (!req.headers.origin || req.headers.origin === origin)) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(phonePage(null, "", currentLanguage(), { lanToken: pairingToken, lanEndpoint: origin }));
@@ -269,7 +278,7 @@ export async function startRemoteMic(mode: "lan" | "relay" = "lan", relayUrl = "
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 65536 });
   const alive = new WeakSet<WebSocket>();
   srv.on("upgrade", (req, socket, head) => {
-    const origin = allowedLanOrigin(req.headers.host);
+    const origin = allowedLanOrigin(req);
     const url = requestUrl(req.url);
     if (!origin || !url || url.pathname !== "/ws" || url.searchParams.getAll("t").length !== 1 || url.searchParams.get("t") !== pairingToken || req.headers.origin !== origin || sockets.clients.size >= 4) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); return;

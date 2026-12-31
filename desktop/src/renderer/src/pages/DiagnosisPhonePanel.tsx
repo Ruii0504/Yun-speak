@@ -6,66 +6,59 @@ import { DIAGNOSIS_PLOT_MAX_HZ, DIAGNOSIS_SPECTRUM_ROWS, diagnosisTrackWidth, ty
 
 const PRESETS = { legacy: "A", "effects-off": "B", optimized: "C" } as const;
 
-export const PHONE_STAGE_LABELS: Record<DiagnosisPhoneStage, string> = {
-  stage1: "手机自定义降采样前",
-  stage2: "手机发送前",
-  stage3: "电脑接收后",
-  stage4: "本地处理回放",
-  stage5: "诊断识别输入",
-};
-const STAGE_COPY: Record<DiagnosisPhoneStage, string> = {
-  stage1: `手机 AudioWorklet 的输入 PCM，采样率为本次 AudioContext 采样率，在应用自己的降采样器之前，不是硬件原始信号。仅在采集前勾选才可能留存，最多 ${DIAGNOSIS_LIMITS.maxPhoneRawSeconds} 秒；发送积压时可能只保留开头的连续片段。页内回听使用对齐后的 16 kHz 音频；导出可取得原采集采样率的 WAV（非 16 kHz 时另附 stage1_phone_raw_native.wav）。`,
-  stage2: "手机发送前的传输格式音频。当前仅对完整校验通过的采集显示，从电脑收齐的 PCM 重建，与阶段 3 是同一份成功传输的 PCM，不是独立录音。",
-  stage3: "电脑收齐并按帧序、样本数校验后的 PCM，与阶段 2 相同。未加入重排和补洞；校验未通过的传输不在此列。",
-  stage4: "电脑在本地按该记录的采集设置重放处理链得到的音频，不是云端返回的音频。",
-  stage5: "最近一次显式点击「用当前模型识别」重跑诊断时选用的本地输入。它不是之前普通听写的 ASR 输入，也不能证明云端收到完整音频。",
-};
-const UNKNOWN = "未记录";
-const number = (value: unknown, digits = 0, unit = "") => typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(digits)}${unit}` : UNKNOWN;
-const flag = (value: unknown) => value === true ? "开启" : value === false ? "关闭" : UNKNOWN;
-const percent = (value: unknown) => typeof value === "number" ? number(value * 100, 2, "%") : UNKNOWN;
-const entries = (rows: ReadonlyArray<readonly [string, string]>) => rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>);
-const text = (value: unknown) => typeof value === "string" && value.trim() ? value.slice(0, 400) : UNKNOWN;
+export function stageLabel(stage: DiagnosisPhoneStage, t: Translator) {
+  return t(`ui.${stage}`);
+}
 
+function measurements(t: Translator) {
+  const UNKNOWN = t("diagnosis.legacy.notRecorded");
+  const number = (value: unknown, digits = 0, unit = "") => typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(digits)}${unit}` : UNKNOWN;
+  const flag = (value: unknown) => value === true ? t("diagnosis.legacy.enabled") : value === false ? t("diagnosis.legacy.disabled") : UNKNOWN;
+  const percent = (value: unknown) => typeof value === "number" ? number(value * 100, 2, "%") : UNKNOWN;
+  const text = (value: unknown) => typeof value === "string" && value.trim() ? value.slice(0, 400) : UNKNOWN;
+  return { number, flag, percent, text };
+}
+const entries = (rows: ReadonlyArray<readonly [string, string]>) => rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>);
 function PhoneStats({ record, t }: { record: DiagnosisRecord; t: Translator }) {
+  const { number, flag, text } = measurements(t);
   const { capture } = record;
   const telemetry = record.phone?.telemetry;
   const device = telemetry?.device;
   const track = telemetry?.trackSettings;
   const preset = record.settings.comparisonPreset;
   const flags = ([
-    ["回声消除 AEC", "echoCancellation"], ["降噪 NS", "noiseSuppression"], ["自动增益 AGC", "autoGainControl"],
-  ] as const).map(([label, key]) => [label, `请求：${flag(capture.requested?.[key])} · 实际报告：${flag(track?.[key] ?? capture.actual?.[key])}`] as const);
+    [t("ui.aec"), "echoCancellation"], [t("ui.ns"), "noiseSuppression"], [t("ui.agc"), "autoGainControl"],
+  ] as const).map(([label, key]) => [label, t("ui.reported", { requested: flag(capture.requested?.[key]), actual: flag(track?.[key] ?? capture.actual?.[key]) })] as const);
   return <details className="qs-diagnosis-timing-record">
-    <summary>手机采集参数与网络统计</summary>
-    <p className="qs-diagnosis-copy">「实际报告」来自采集端上报；系统或厂商未公开的处理无法据此判断。未采集的数据不显示为零。</p>
+    <summary>{t("ui.phoneStats")}</summary>
+    <p className="qs-diagnosis-copy">{t("ui.reportedHelp")}</p>
     <dl className="qs-diagnosis-levels">{entries([
       ...(preset ? [[t("diagnosis.historicalPreset"), PRESETS[preset]] as const] : []),
       ...flags,
-      ["媒体轨道采样率", number(track?.sampleRate ?? capture.actual?.sampleRate, 0, " Hz")],
-      ["媒体轨道位深", number(track?.sampleSize, 0, " bit")],
-      ["媒体轨道声道数", number(track?.channelCount ?? capture.actual?.channelCount)],
-      ["媒体轨道延迟", number(track?.latency, 3, " s")],
-      ["媒体轨道音量", number(track?.volume, 2)],
-      ["AudioContext 采样率", number(capture.contextSampleRate, 0, " Hz")],
-      ["手机型号", text(device?.model)],
-      ["Android 版本", text(device?.androidVersion)],
-      ["WebView 版本", text(device?.webViewVersion)],
+      [t("ui.trackRate"), number(track?.sampleRate ?? capture.actual?.sampleRate, 0, " Hz")],
+      [t("ui.trackBits"), number(track?.sampleSize, 0, " bit")],
+      [t("ui.trackChannels"), number(track?.channelCount ?? capture.actual?.channelCount)],
+      [t("ui.trackDelay"), number(track?.latency, 3, " s")],
+      [t("ui.trackVolume"), number(track?.volume, 2)],
+      [t("ui.contextRate"), number(capture.contextSampleRate, 0, " Hz")],
+      [t("ui.phoneModel"), text(device?.model)],
+      [t("ui.androidVersion"), text(device?.androidVersion)],
+      [t("ui.webViewVersion"), text(device?.webViewVersion)],
       ["User-Agent", text(device?.userAgent)],
     ])}</dl>
-    <h3 className="qs-diagnosis-timing-subheading">网络阶段</h3>
-    <p className="qs-diagnosis-copy">仅统计成功采集。到达抖动是电脑端相邻帧到达间隔与前一帧音频时长之差的绝对值；不是单向延迟，也不能用来估计录音失败率。</p>
+    <h3 className="qs-diagnosis-timing-subheading">{t("ui.network")}</h3>
+    <p className="qs-diagnosis-copy">{t("ui.jitterHelp")}</p>
     <dl className="qs-diagnosis-levels">{entries([
-      ["帧数", number(telemetry?.frames ?? capture.frameCount)], ["丢帧数", number(telemetry?.droppedFrames ?? capture.droppedFrames)],
-      ["乱序帧数", number(telemetry?.outOfOrderFrames)],
-      ["丢帧间隙次数", number(telemetry?.gapCount)],
-      ["丢帧间隙总时长", number(telemetry?.totalGapMs, 1, " ms")],
-      ["最大丢帧间隙", number(telemetry?.maxGapMs, 1, " ms")],
-      ["到达抖动 p50", number(telemetry?.jitterP50Ms, 1, " ms")],
-      ["到达抖动 p95", number(telemetry?.jitterP95Ms, 1, " ms")],
-      ["到达抖动最大值", number(telemetry?.jitterMaxMs, 1, " ms")],
-      ["WebSocket 发送积压峰值", number(telemetry?.bufferedAmountPeak, 0, " B")],
-      ["WebSocket 断开次数", number(telemetry?.disconnectCount)],
+      [t("ui.frames"), number(telemetry?.frames ?? capture.frameCount)], [t("ui.dropped"), number(telemetry?.droppedFrames ?? capture.droppedFrames)],
+      [t("ui.outOfOrder"), number(telemetry?.outOfOrderFrames)],
+      [t("ui.gaps"), number(telemetry?.gapCount)],
+      [t("ui.gapTime"), number(telemetry?.totalGapMs, 1, " ms")],
+      [t("ui.maxGap"), number(telemetry?.maxGapMs, 1, " ms")],
+      [t("ui.jitter50"), number(telemetry?.jitterP50Ms, 1, " ms")],
+      [t("ui.jitter95"), number(telemetry?.jitterP95Ms, 1, " ms")],
+      [t("ui.jitterMax"), number(telemetry?.jitterMaxMs, 1, " ms")],
+      [t("ui.backlog"), number(telemetry?.bufferedAmountPeak, 0, " B")],
+      [t("ui.disconnects"), number(telemetry?.disconnectCount)],
     ])}</dl>
   </details>;
 }
@@ -73,7 +66,8 @@ function PhoneStats({ record, t }: { record: DiagnosisRecord; t: Translator }) {
 export interface DiagnosisReference { name: string; clip: DiagnosisWavClip }
 interface Track { key: string; label: string; clip: DiagnosisWavClip }
 
-function WavPlayer({ clip, label, onPlay, onError }: {
+function WavPlayer({ t, clip, label, onPlay, onError }: {
+  t: Translator;
   clip: DiagnosisWavClip; label: string;
   onPlay: (event: SyntheticEvent<HTMLAudioElement>) => void; onError: () => void;
 }) {
@@ -87,10 +81,10 @@ function WavPlayer({ clip, label, onPlay, onError }: {
       player.pause(); player.removeAttribute("src"); player.load(); URL.revokeObjectURL(url);
     };
   }, [clip]);
-  return <audio ref={ref} controls preload="none" aria-label={label + "回听"} onPlay={onPlay} onError={onError} />;
+  return <audio ref={ref} controls preload="none" aria-label={label + t("diagnosis.legacy.playbackSuffix")} onPlay={onPlay} onError={onError} />;
 }
 
-function TrackPlots({ track, axis }: { track: Track; axis: number }) {
+function TrackPlots({ track, axis, t }: { t: Translator; track: Track; axis: number }) {
   const wave = useRef<HTMLCanvasElement>(null);
   const spectrum = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -137,8 +131,8 @@ function TrackPlots({ track, axis }: { track: Track; axis: number }) {
   }, [track.clip, axis]);
   return <div className="qs-diagnosis-plot-track">
     <h4>{track.label}</h4>
-    <div className="qs-diagnosis-plot-line"><span aria-hidden="true">+1<br />0<br />−1</span><canvas ref={wave} width={640} height={84} role="img" aria-label={track.label + "波形，归一化幅度 −1 至 +1"} /></div>
-    <div className="qs-diagnosis-plot-line"><span aria-hidden="true">8 kHz<br />4 kHz<br />0 kHz</span><canvas ref={spectrum} width={640} height={100} role="img" aria-label={track.label + "时频谱，0 至 8 千赫兹"} /></div>
+    <div className="qs-diagnosis-plot-line"><span aria-hidden="true">+1<br />0<br />−1</span><canvas ref={wave} width={640} height={84} role="img" aria-label={track.label + t("ui.wave")} /></div>
+    <div className="qs-diagnosis-plot-line"><span aria-hidden="true">8 kHz<br />4 kHz<br />0 kHz</span><canvas ref={spectrum} width={640} height={100} role="img" aria-label={track.label + t("ui.spectrum")} /></div>
   </div>;
 }
 
@@ -159,62 +153,63 @@ export function DiagnosisPhonePanel({ t = getT("zh-CN", "zh-CN"), record, stageA
 }) {
   const stages = record.phone?.stages;
   const adaptive = record.settings.processing === "adaptive";
-  const labels = adaptive ? { ...PHONE_STAGE_LABELS, stage4: t("diagnosis.adaptivePlayback") } : PHONE_STAGE_LABELS;
+  const { number, percent } = measurements(t);
+  const label = (stage: DiagnosisPhoneStage) => adaptive && stage === "stage4" ? t("diagnosis.adaptivePlayback") : stageLabel(stage, t);
   const gainLabel = diagnosisTrackCopy(t, "post-quiet", record.settings).gainLabel;
   const tracks: Track[] = [];
   for (const stage of DIAGNOSIS_PHONE_STAGES) {
     const clip = stages?.[stage] && stageAudio[stage];
-    if (clip) tracks.push({ key: stage, label: labels[stage], clip });
+    if (clip) tracks.push({ key: stage, label: label(stage), clip });
   }
-  if (reference) tracks.push({ key: "reference", label: "参考录音 · " + reference.name, clip: reference.clip });
+  if (reference) tracks.push({ key: "reference", label: t("ui.reference") + reference.name, clip: reference.clip });
   const axis = Math.max(0, ...tracks.map(({ clip }) => clip.duration));
   const unloaded = DIAGNOSIS_PHONE_STAGES.filter(stage => stages?.[stage] && !stageAudio[stage]);
   return <div className="qs-diagnosis-phone" aria-labelledby="diagnosis-phone-heading">
-    <h3 id="diagnosis-phone-heading" className="qs-diagnosis-timing-subheading">手机录音分段诊断</h3>
-    {!record.phone && <p className="qs-diagnosis-copy">这条记录没有分段数据。重新采集一次手机诊断后查看；旧记录仍可在下方回听和识别。</p>}
-    {record.phone && !canLoad && <p className="qs-diagnosis-copy">当前应用未提供分段 WAV 接口，请更新或重启轻说。</p>}
+    <h3 id="diagnosis-phone-heading" className="qs-diagnosis-timing-subheading">{t("ui.phoneStages")}</h3>
+    {!record.phone && <p className="qs-diagnosis-copy">{t("ui.noStages")}</p>}
+    {record.phone && !canLoad && <p className="qs-diagnosis-copy">{t("ui.noStageApi")}</p>}
     <PhoneStats record={record} t={t} />
     {record.phone && <>
-      <p className="qs-diagnosis-copy">先对比手机自定义降采样前与电脑接收后的音频，再检查本地处理回放与诊断识别输入。阶段缺失时不会用其他音频代替。</p>
-      <button type="button" className="qs-settings-button" disabled={blocked || !canLoad || !unloaded.length} onClick={() => onLoad(unloaded)}>{busy === "stages" ? "正在加载分段…" : "加载全部可用分段"}</button>
+      <p className="qs-diagnosis-copy">{t("ui.stageHelp")}</p>
+      <button type="button" className="qs-settings-button" disabled={blocked || !canLoad || !unloaded.length} onClick={() => onLoad(unloaded)}>{busy === "stages" ? t("ui.loadingStages") : t("ui.loadAll")}</button>
       {DIAGNOSIS_PHONE_STAGES.map(stage => {
         const levels = stages?.[stage], clip = stageAudio[stage];
         return <article key={stage} className="qs-diagnosis-variant">
-          <h3>{stage} · {labels[stage]}</h3>
-          <p className="qs-diagnosis-copy">{adaptive && stage === "stage4" ? t("diagnosis.adaptivePlaybackHelp") : STAGE_COPY[stage]}</p>
+          <h3>{stage} · {label(stage)}</h3>
+          <p className="qs-diagnosis-copy">{adaptive && stage === "stage4" ? t("diagnosis.adaptivePlaybackHelp") : t(`ui.${stage}Help`, { seconds: DIAGNOSIS_LIMITS.maxPhoneRawSeconds })}</p>
           {levels ? <>
             <dl className="qs-diagnosis-levels">{entries([
-              ["采样率", number(levels.sampleRate, 0, " Hz")], ["样本数", number(levels.sampleCount)],
-              ["峰值", number(levels.peak, 4)], ["均方根 RMS", number(levels.rms, 4)], [stage === "stage4" ? gainLabel : "增益", number(levels.gainDb, 1, " dB")],
-              ["削波采样", number(levels.clippedSamples)], ["频谱质心", number(levels.spectralCentroidHz, 0, " Hz")],
-              ["4 kHz 以上能量", percent(levels.energyAbove4kRatio)],
+              [t("ui.rate"), number(levels.sampleRate, 0, " Hz")], [t("ui.samples"), number(levels.sampleCount)],
+              [t("diagnosis.legacy.peak"), number(levels.peak, 4)], [t("diagnosis.legacy.rms"), number(levels.rms, 4)], [stage === "stage4" ? gainLabel : t("ui.gain"), number(levels.gainDb, 1, " dB")],
+              [t("diagnosis.legacy.clipped"), number(levels.clippedSamples)], [t("ui.centroid"), number(levels.spectralCentroidHz, 0, " Hz")],
+              [t("ui.energy"), percent(levels.energyAbove4kRatio)],
             ])}</dl>
-            <div className="qs-diagnosis-actions"><button type="button" className="qs-settings-button" disabled={blocked || !canLoad} onClick={() => onLoad([stage])}>{clip ? `重新加载 ${stage}` : `加载 ${stage} 回听`}</button></div>
-            {clip && showPlayers && <WavPlayer clip={clip} label={labels[stage]} onPlay={onPlay} onError={onPlaybackError} />}
-          </> : <p className="qs-diagnosis-state">{stage === "stage5" ? "尚无诊断识别输入，请按需在下方手动测试。" : stage === "stage1" ? "未保存这一阶段。请确认采集前已勾选此项、手机支持该诊断，且传输了可用的连续片段。" : "此阶段未记录。"}</p>}
+            <div className="qs-diagnosis-actions"><button type="button" className="qs-settings-button" disabled={blocked || !canLoad} onClick={() => onLoad([stage])}>{clip ? t("ui.reloadStage", { stage }) : t("ui.loadStage", { stage })}</button></div>
+            {clip && showPlayers && <WavPlayer t={t} clip={clip} label={label(stage)} onPlay={onPlay} onError={onPlaybackError} />}
+          </> : <p className="qs-diagnosis-state">{stage === "stage5" ? t("ui.noInput") : stage === "stage1" ? t("ui.noRaw") : t("ui.noStage")}</p>}
         </article>;
       })}
     </>}
     <div className="qs-diagnosis-variant">
-      <h3>原生录音机参考 WAV</h3>
-      <p className="qs-diagnosis-copy" id="diagnosis-reference-notice">选择手机原生录音机录制的同一句。参考只在本页内存中使用，离开页面即清除，不上传、不写入记录，也不随导出。支持最长 120 秒、48 MiB 以内的 PCM / 浮点 WAV。</p>
-      <div className="qs-diagnosis-actions"><label htmlFor="diagnosis-reference-file">选择本地 WAV</label><input id="diagnosis-reference-file" type="file" accept=".wav,audio/wav,audio/wave,audio/x-wav" disabled={blocked} onChange={onImport} aria-describedby="diagnosis-reference-notice" />{reference && <button type="button" className="qs-settings-button" onClick={onClear} disabled={blocked}>移除参考</button>}</div>
+      <h3>{t("ui.referenceTitle")}</h3>
+      <p className="qs-diagnosis-copy" id="diagnosis-reference-notice">{t("ui.referenceNotice")}</p>
+      <div className="qs-diagnosis-actions"><label htmlFor="diagnosis-reference-file">{t("ui.chooseWav")}</label><input id="diagnosis-reference-file" type="file" accept=".wav,audio/wav,audio/wave,audio/x-wav" disabled={blocked} onChange={onImport} aria-describedby="diagnosis-reference-notice" />{reference && <button type="button" className="qs-settings-button" onClick={onClear} disabled={blocked}>{t("ui.removeReference")}</button>}</div>
       {reference && <>
         <p className="qs-diagnosis-state">{reference.name}</p>
         <dl className="qs-diagnosis-levels">{entries([
-          ["文件采样率", number(reference.clip.sampleRate, 0, " Hz")], ["声道数", number(reference.clip.channels)],
-          ["样本帧数", number(reference.clip.sampleCount)], ["峰值", number(reference.clip.peak, 4)], ["均方根 RMS", number(reference.clip.rms, 4)],
-          ["削波采样帧", number(reference.clip.clippedSamples)], ["频谱质心（估算）", number(reference.clip.spectralCentroidHz, 0, " Hz")],
-          ["4 kHz 以上能量（估算）", percent(reference.clip.energyAbove4kRatio)],
+          [t("ui.fileRate"), number(reference.clip.sampleRate, 0, " Hz")], [t("ui.channels"), number(reference.clip.channels)],
+          [t("ui.sampleFrames"), number(reference.clip.sampleCount)], [t("diagnosis.legacy.peak"), number(reference.clip.peak, 4)], [t("diagnosis.legacy.rms"), number(reference.clip.rms, 4)],
+          [t("ui.clippedFrames"), number(reference.clip.clippedSamples)], [t("ui.approxCentroid"), number(reference.clip.spectralCentroidHz, 0, " Hz")],
+          [t("ui.approxEnergy"), percent(reference.clip.energyAbove4kRatio)],
         ])}</dl>
-        {showPlayers && <WavPlayer clip={reference.clip} label="原生参考" onPlay={onPlay} onError={onPlaybackError} />}
+        {showPlayers && <WavPlayer t={t} clip={reference.clip} label={t("ui.native")} onPlay={onPlay} onError={onPlaybackError} />}
       </>}
     </div>
-    <h3 className="qs-diagnosis-timing-subheading">波形与时频谱对比</h3>
+    <h3 className="qs-diagnosis-timing-subheading">{t("ui.plots")}</h3>
     {axis > 0 ? <>
-      <p className="qs-diagnosis-copy">各轨按文件起点对齐，共用秒轴，不自动对齐说话起点；频谱显示 0–{DIAGNOSIS_PLOT_MAX_HZ / 1000} kHz（颜色越亮能量越强，−90 至 0 dBFS）。多声道参考的波形、峰值、RMS 和频谱按混合单声道计算；频谱统计按原采样率估算，和 16 kHz 阶段统计的频带上限可能不同。</p>
-      <div className="qs-diagnosis-plot-ticks" aria-label="共同时间轴">{Array.from({ length: 5 }, (_, i) => <span key={i}>{(axis * i / 4).toFixed(axis < 4 ? 2 : 1)} s</span>)}</div>
-      {tracks.map(track => <TrackPlots key={track.key} track={track} axis={axis} />)}
-    </> : <p className="qs-diagnosis-copy">加载至少一段音频或导入参考 WAV 后显示对比图。</p>}
+      <p className="qs-diagnosis-copy">{t("ui.axisHelp")}{DIAGNOSIS_PLOT_MAX_HZ / 1000} {t("ui.axisDetail")}</p>
+      <div className="qs-diagnosis-plot-ticks" aria-label={t("ui.axis")}>{Array.from({ length: 5 }, (_, i) => <span key={i}>{(axis * i / 4).toFixed(axis < 4 ? 2 : 1)} s</span>)}</div>
+      {tracks.map(track => <TrackPlots t={t} key={track.key} track={track} axis={axis} />)}
+    </> : <p className="qs-diagnosis-copy">{t("ui.loadPlots")}</p>}
   </div>;
 }

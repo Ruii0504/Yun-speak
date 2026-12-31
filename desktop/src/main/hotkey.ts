@@ -1,5 +1,6 @@
 import log from "electron-log/main.js";
 import { UiohookKey, uIOhook, type UiohookKeyboardEvent, type UiohookMouseEvent } from "uiohook-napi";
+import type { HotkeyMode } from "../shared/types";
 import { matchesHotkeyBinding, parseHotkeyBinding, sameHotkeyBinding, type HotkeyBinding } from "./hotkey-binding";
 
 /**
@@ -9,9 +10,13 @@ import { matchesHotkeyBinding, parseHotkeyBinding, sameHotkeyBinding, type Hotke
  * - 改写键：按住对着选中的文字说指令（改写/翻译），松手替换选区。
  */
 
+export type HotkeyAction = "hold" | "rewrite" | "translation";
+
 export interface HotkeyHandlers {
-  onHoldStart(rewrite: boolean): void;
-  onHoldEnd(rewrite: boolean): void;
+  onHoldStart(action: HotkeyAction): void;
+  onHoldEnd(action: HotkeyAction): void;
+  /** 点按切换模式：完整绑定首次从未匹配变为匹配时立即触发，会话状态由听写状态机持有 */
+  onToggle?: (action: HotkeyAction) => void;
   /** 单次短按被防误触吞掉，给出按住说话提示。 */
   onShortTapHint(): void;
   /** 按下瞬间就回调（判定时长之前），用于抢跑建联 */
@@ -124,24 +129,24 @@ const SHORT_TAP_HINT_MS = 60;
 /** 定时器没跑成但按键时长超出判定值这么多，才算主线程卡顿饿掉了一次长按（排除卡着阈值的短敲 + 定时器抖动） */
 const STARVED_MARGIN_MS = 200;
 
+function isSubset(short: HotkeyBinding, long: HotkeyBinding): boolean {
+  return short.keys.every(key => long.keys.includes(key)) &&
+    short.buttons.every(button => long.buttons.includes(button));
+}
+
 export class HotkeyManager {
-  private holdBinding: HotkeyBinding | null = { keys: [UiohookKey.CtrlRight], buttons: [] };
-  private rewriteBinding: HotkeyBinding | null = null;
+  private bindings: { action: HotkeyAction; binding: HotkeyBinding }[] = [
+    { action: "hold", binding: { keys: [UiohookKey.CtrlRight], buttons: [] } },
+  ];
+  private readonly pressed = new Map<HotkeyAction, { time: number; timer?: NodeJS.Timeout; deferredToggle?: boolean }>();
   private readonly pressedKeys = new Set<number>();
   private readonly pressedButtons = new Set<number>();
   // 重配/挂起时仍按住的键：必须先松开，不能把恢复后的 repeat 当作新按下。
   private readonly suppressedKeys = new Set<number>();
   private readonly suppressedButtons = new Set<number>();
   private suspended = false;
+  private mode: HotkeyMode = "hold";
   private holdDelayMs = 120;
-  private holdTimer: NodeJS.Timeout | null = null;
-  private holdActive = false;
-  private holdPressed = false;
-  /** 长按键按下时刻（uiohook 事件自带的系统时间戳，不受主线程卡顿影响） */
-  private holdDownTime = 0;
-  private rewriteTimer: NodeJS.Timeout | null = null;
-  private rewriteActive = false;
-  private rewritePressed = false;
   private started = false;
   private capture: ((name: string | null) => void) | null = null;
   /** 刚被录制的键：松开前吃掉系统 key repeat 的 keydown，避免误触发录音 */
@@ -158,17 +163,26 @@ export class HotkeyManager {
     hotkeyHold: string,
     holdDelayMs: number,
     hotkeyRewrite = "Off",
+    hotkeyTranslation = "Off",
+    mode: HotkeyMode = "hold",
   ): void {
     this.capture?.(null);
     this.resetInputState();
-    this.holdBinding = parseHotkeyBinding(hotkeyHold, KEY_NAMES, MOUSE_BUTTONS);
-    if (!this.holdBinding) log.warn(`Unsupported hold hotkey disabled: ${hotkeyHold}`);
-    this.rewriteBinding = !hotkeyRewrite || hotkeyRewrite === "Off"
-      ? null : parseHotkeyBinding(hotkeyRewrite, KEY_NAMES, MOUSE_BUTTONS);
-    if (hotkeyRewrite && hotkeyRewrite !== "Off" && !this.rewriteBinding) {
-      log.warn(`Unsupported rewrite hotkey disabled: ${hotkeyRewrite}`);
+    this.mode = mode === "toggle" ? "toggle" : "hold";
+    this.bindings = [];
+    for (const [action, name] of [["hold", hotkeyHold], ["translation", hotkeyTranslation], ["rewrite", hotkeyRewrite]] as const) {
+      if (action !== "hold" && (!name || name === "Off")) continue;
+      const binding = parseHotkeyBinding(name, KEY_NAMES, MOUSE_BUTTONS);
+      if (!binding) {
+        log.warn(`Unsupported ${action} hotkey disabled: ${name}`);
+        continue;
+      }
+      if (!this.bindings.some(entry => sameHotkeyBinding(entry.binding, binding))) {
+        this.bindings.push({ action, binding });
+      }
     }
-    if (sameHotkeyBinding(this.holdBinding, this.rewriteBinding)) this.rewriteBinding = null;
+    this.bindings.sort((a, b) =>
+      (b.binding.keys.length + b.binding.buttons.length) - (a.binding.keys.length + a.binding.buttons.length));
     this.holdDelayMs = holdDelayMs;
   }
 
@@ -205,24 +219,20 @@ export class HotkeyManager {
     this.resetInputState(suspended);
   }
 
-  private resetInputState(cancel = false, preservePressed = false): void {
-    if (this.holdTimer) clearTimeout(this.holdTimer);
-    if (this.rewriteTimer) clearTimeout(this.rewriteTimer);
-    this.holdTimer = this.rewriteTimer = null;
-    const holdActive = this.holdActive;
-    const rewriteActive = this.rewriteActive;
-    this.holdActive = this.rewriteActive = this.holdPressed = this.rewritePressed = false;
-    this.holdDownTime = 0;
-    if (!preservePressed) {
-      for (const key of this.pressedKeys) this.suppressedKeys.add(key);
-      for (const button of this.pressedButtons) this.suppressedButtons.add(button);
-      this.pressedKeys.clear();
-      this.pressedButtons.clear();
+  private resetInputState(cancel = false): void {
+    const active: HotkeyAction[] = [];
+    for (const [action, press] of this.pressed) {
+      if (press.timer) clearTimeout(press.timer);
+      else if (this.mode === "hold") active.push(action);
     }
+    this.pressed.clear();
+    for (const key of this.pressedKeys) this.suppressedKeys.add(key);
+    for (const button of this.pressedButtons) this.suppressedButtons.add(button);
+    this.pressedKeys.clear();
+    this.pressedButtons.clear();
     // 取消接口未接住会话时仍配对发出 end，避免录音一直等不到松键。
-    if (cancel && (holdActive || rewriteActive) && this.handlers.onEscape()) return;
-    if (holdActive) this.handlers.onHoldEnd(false);
-    if (rewriteActive) this.handlers.onHoldEnd(true);
+    if (cancel && active.length && this.handlers.onEscape()) return;
+    for (const action of active) this.handlers.onHoldEnd(action);
   }
 
   /**
@@ -262,8 +272,7 @@ export class HotkeyManager {
     }
     if (this.suppressedButtons.has(button) || button === this.captureSwallowMouseButton || this.pressedButtons.has(button)) return;
     this.pressedButtons.add(button);
-    if (this.holdBinding?.buttons.includes(button) && this.matches(this.holdBinding)) this.pressHold(ev.time);
-    else if (this.rewriteBinding?.buttons.includes(button) && this.matches(this.rewriteBinding)) this.pressRewrite();
+    this.press("buttons", button, ev.time);
   }
 
   private onMouseUp(ev: UiohookMouseEvent): void {
@@ -278,71 +287,51 @@ export class HotkeyManager {
     return matchesHotkeyBinding(binding, this.pressedKeys, this.pressedButtons);
   }
 
-  private releaseIncompleteBindings(time: number): void {
-    if (this.holdPressed && !this.matches(this.holdBinding)) this.releaseHold(time);
-    if (this.rewritePressed && !this.matches(this.rewriteBinding)) this.releaseRewrite();
-  }
-
-  private pressHold(time: number): void {
-    if (this.holdPressed) return; // 系统 key repeat
-    this.holdPressed = true;
-    this.holdDownTime = time;
-    log.info("hotkey hold: down");
-    this.handlers.onWarmUp();
-    this.holdTimer = setTimeout(() => {
-      this.holdTimer = null;
-      if (this.suspended || !this.holdPressed || !this.matches(this.holdBinding)) return;
-      this.holdActive = true;
-      log.info("hotkey hold: start");
-      this.handlers.onHoldStart(false);
-    }, this.holdDelayMs);
-  }
-
-  private releaseHold(time: number): void {
-    if (!this.holdPressed) return; // 没按下过的松键（合成输入残留的孤儿 keyup）
-    this.holdPressed = false;
-    const heldMs = time - this.holdDownTime;
-    log.info(`hotkey hold: up (timer=${!!this.holdTimer} active=${this.holdActive} held=${heldMs}ms)`);
-    if (this.holdTimer) {
-      clearTimeout(this.holdTimer);
-      this.holdTimer = null;
-      if (heldMs >= this.holdDelayMs + STARVED_MARGIN_MS) {
-        // 按键时间戳显示用户确实按满了，只是主线程卡住让定时器没跑成、按下松开一起到：
-        // 录音根本没开始，不能当误触静默吞掉，不再启动录音
-        log.warn(`hotkey hold: starved (held ${heldMs}ms, timer never fired)`);
-        this.handlers.onHoldStarved();
-        return;
+  private press(component: keyof HotkeyBinding, code: number, time: number): void {
+    const match = this.bindings.find(({ binding }) => binding[component].includes(code) && this.matches(binding));
+    if (!match || this.pressed.has(match.action)) return;
+    const { action, binding } = match;
+    const press: { time: number; timer?: NodeJS.Timeout; deferredToggle?: boolean } = { time };
+    this.pressed.set(action, press);
+    // A completed chord supersedes pending subsets in either mode.
+    for (const other of this.bindings) {
+      const pending = this.pressed.get(other.action);
+      if (other !== match && (pending?.timer || pending?.deferredToggle) && isSubset(other.binding, binding)) {
+        clearTimeout(pending.timer);
+        this.pressed.delete(other.action);
       }
-      if (heldMs >= SHORT_TAP_HINT_MS) this.handlers.onShortTapHint();
+    }
+    if (this.mode === "toggle") {
+      press.deferredToggle = this.bindings.some(other => other !== match && isSubset(binding, other.binding));
+      if (!press.deferredToggle) this.handlers.onToggle?.(action);
       return;
     }
-    if (this.holdActive) {
-      this.holdActive = false;
-      this.handlers.onHoldEnd(false);
-    }
-  }
-
-  private pressRewrite(): void {
-    if (this.rewritePressed) return;
-    this.rewritePressed = true;
-    this.rewriteTimer = setTimeout(() => {
-      this.rewriteTimer = null;
-      if (this.suspended || !this.rewritePressed || !this.matches(this.rewriteBinding)) return;
-      this.rewriteActive = true;
-      this.handlers.onHoldStart(true);
+    if (action === "hold") this.handlers.onWarmUp();
+    press.timer = setTimeout(() => {
+      press.timer = undefined;
+      this.handlers.onHoldStart(action);
     }, this.holdDelayMs);
   }
 
-  private releaseRewrite(): void {
-    this.rewritePressed = false;
-    if (this.rewriteTimer) {
-      clearTimeout(this.rewriteTimer);
-      this.rewriteTimer = null;
-      return;
-    }
-    if (this.rewriteActive) {
-      this.rewriteActive = false;
-      this.handlers.onHoldEnd(true);
+  private releaseIncompleteBindings(time: number): void {
+    for (const { action, binding } of this.bindings) {
+      const press = this.pressed.get(action);
+      if (!press || this.matches(binding)) continue;
+      this.pressed.delete(action);
+      if (this.mode === "toggle") {
+        if (press.deferredToggle) this.handlers.onToggle?.(action);
+        continue;
+      }
+      if (!press.timer) {
+        this.handlers.onHoldEnd(action);
+        continue;
+      }
+      clearTimeout(press.timer);
+      if (action === "hold") {
+        const heldMs = time - press.time;
+        if (heldMs >= this.holdDelayMs + STARVED_MARGIN_MS) this.handlers.onHoldStarved();
+        else if (heldMs >= SHORT_TAP_HINT_MS) this.handlers.onShortTapHint();
+      }
     }
   }
 
@@ -367,22 +356,16 @@ export class HotkeyManager {
     if (this.suppressedKeys.has(ev.keycode) || ev.keycode === this.captureSwallowKeycode || this.pressedKeys.has(ev.keycode)) return;
     this.pressedKeys.add(ev.keycode);
     if (ev.keycode === UiohookKey.Escape) {
+      for (const press of this.pressed.values()) press.deferredToggle = false;
       // 取消后清掉本次按住状态：随后的松键不再触发落字/改写。
       if (this.handlers.onEscape()) {
-        this.holdActive = this.rewriteActive = false;
+        for (const press of this.pressed.values()) clearTimeout(press.timer);
+        this.pressed.clear();
         // 保留物理按下状态到松键，避免取消后 key repeat 立即重新开始录音。
-        this.resetInputState(false, true);
       }
       return;
     }
-    if (this.holdBinding?.keys.includes(ev.keycode) && this.matches(this.holdBinding)) {
-      this.pressHold(ev.time);
-      return;
-    }
-    if (this.rewriteBinding?.keys.includes(ev.keycode) && this.matches(this.rewriteBinding)) {
-      this.pressRewrite();
-      return;
-    }
+    this.press("keys", ev.keycode, ev.time);
   }
 
   private onKeyUp(ev: UiohookKeyboardEvent): void {

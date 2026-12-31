@@ -44,6 +44,13 @@ describe("polish request payload", () => {
     expect(payload).not.toHaveProperty("stream");
   });
 
+  it("requires the original language and forbids Chinese translation and labels for English", () => {
+    const system = messages(buildPolishPayload(config(), "Check the API"))[0]!.content;
+    expect(system).toMatch(/严格保持输入文本原本的语言.*纯英文保持纯英文.*中英混说保持混说/u);
+    expect(system).toMatch(/严禁.*英文或其他外语翻译成中文/u);
+    expect(system).toMatch(/不.*纯英文.*中文结构标签/u);
+  });
+
   it.each(agentRules)("retains $name in the system task", ({ concepts }) => {
     const system = messages(buildPolishPayload(config(), "先给方案，等我确认"))[0]!.content;
     for (const concept of concepts) expect(system).toMatch(concept);
